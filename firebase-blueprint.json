@@ -1,0 +1,104 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Dispatcher account record linked to Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "createdAt", "updatedAt"]
+    },
+    "DailyScheduleDoc": {
+      "title": "Daily Schedule Plan",
+      "description": "H-1 AMT operational schedule plan for FT Samarinda including Awak I/II absences, MT Pengganti, and RAE fleet allocations.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetDate": {
+          "type": "string",
+          "maxLength": 16,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "rosterDayNumber": {
+          "type": "number"
+        },
+        "rosterTitle": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "documentTitle": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "rows": {
+          "type": "array",
+          "description": "Bounded list of up to 80 schedule rows."
+        },
+        "standbyPool": {
+          "type": "array",
+          "description": "Bounded list of up to 140 standby/off AMT crew members."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "targetDate",
+        "rosterDayNumber",
+        "rosterTitle",
+        "documentTitle",
+        "rows",
+        "standbyPool",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Private dispatcher user profile document."
+    },
+    "/users/{userId}/schedules/{scheduleId}": {
+      "schema": {
+        "$ref": "#/entities/DailyScheduleDoc"
+      },
+      "description": "Owner-scoped FT Samarinda H-1 daily schedule plans."
+    }
+  }
+}

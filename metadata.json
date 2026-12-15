@@ -1,0 +1,6 @@
+{
+  "name": "FT Samarinda — Dashboard Realtime & Penjadwalan AMT H-1",
+  "description": "Aplikasi web operasional PT. Elnusa Petrofin Fuel Terminal Samarinda untuk monitoring realtime Awak I/II (Sakit & Izin), armada RAE Balikpapan & Berau, penjadwalan H-1 dengan MT Pengganti, dan ekspor Jadwal Plan Kerja ke Output.JPG.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
