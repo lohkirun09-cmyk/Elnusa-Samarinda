@@ -56,6 +56,16 @@ export function formatIndonesianDateUpper(isoDate: string): string {
   return `${day} ${monthName} ${year}`;
 }
 
+export function formatIndonesianDateShort(isoDate: string): string {
+  const parts = isoDate.split('-').map((p) => Number(p));
+  if (parts.length !== 3 || parts.some((n) => Number.isNaN(n))) {
+    return isoDate;
+  }
+  const [year, month, day] = parts;
+  const monthName = INDONESIAN_MONTHS_SHORT[(month - 1) % 12] || '';
+  return `${day} ${monthName} ${year}`;
+}
+
 export function getTomorrowIsoDate(referenceDate = new Date()): string {
   const next = new Date(referenceDate);
   next.setDate(next.getDate() + 1);
@@ -1456,7 +1466,7 @@ export function formatWhatsAppSummary(plan: DailySchedulePlan, metrics: Dashboar
   ];
 
   if (metrics.absences.length > 0) {
-    lines.push(``, `*DAFTAR PENGGANTI MT (SAKIT / IZIN):*`);
+    lines.push(``, `*DAFTAR AMT PENGGANTI (SAKIT / IZIN):*`);
     for (const ab of metrics.absences) {
       const roleLabel = ab.role === 'awak1' ? 'Awak I' : 'Awak II';
       const replacement = ab.replacementName ? ab.replacementName : 'BELUM ADA PENGGANTI';

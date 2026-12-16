@@ -1,10 +1,11 @@
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { DashboardView } from './components/DashboardView';
+import { MasterDataView } from './components/MasterDataView';
+import { MobileBottomNav } from './components/MobileBottomNav';
 import { OutputPreviewView } from './components/OutputPreviewView';
 import { ScheduleFilterKey, SchedulingView } from './components/SchedulingView';
 import { ActiveTab, Sidebar } from './components/Sidebar';
-import { SpreadsheetImportModal } from './components/SpreadsheetImportModal';
 import { TopBar } from './components/TopBar';
 import { auth, googleProvider, testConnection } from './firebase/client';
 import {
@@ -34,11 +35,11 @@ import {
   ParsedRoster,
 } from './utils/types';
 
-// v2 keys cleanly adopt the December 2026 154-AMT / 34-NOPOL master database
-const STORAGE_PLAN_KEY = 'ft_samarinda_h1_plan_v2';
-const STORAGE_ROSTER_KEY = 'ft_samarinda_roster_csv_v2';
-const STORAGE_SHEET_URL_KEY = 'ft_samarinda_sheet_url_v2';
-const STORAGE_ROSTER_LABEL_KEY = 'ft_samarinda_roster_label_v2';
+// v3 keys cleanly reset cached state to the unseeded December 2026 master schedule
+const STORAGE_PLAN_KEY = 'ft_samarinda_h1_plan_v3';
+const STORAGE_ROSTER_KEY = 'ft_samarinda_roster_csv_v3';
+const STORAGE_SHEET_URL_KEY = 'ft_samarinda_sheet_url_v3';
+const STORAGE_ROSTER_LABEL_KEY = 'ft_samarinda_roster_label_v3';
 
 function loadSavedSheetUrl(): string {
   try {
@@ -78,18 +79,17 @@ function loadInitialPlan(roster: ParsedRoster): DailySchedulePlan {
       }
     }
   } catch {
-    // Fallback to deterministic seed plan matching tomorrow's date
+    // Fallback to clean roster schedule matching tomorrow's date (no fake overrides)
   }
   const targetDate = getTomorrowIsoDate();
   const matchedDayIdx = findDayIndexForDate(roster, targetDate);
-  return buildDailyPlanFromRoster(roster, matchedDayIdx, targetDate, true);
+  return buildDailyPlanFromRoster(roster, matchedDayIdx, targetDate, false);
 }
 
 export default function App() {
   const [roster, setRoster] = useState<ParsedRoster>(() => loadInitialRoster());
   const [plan, setPlan] = useState<DailySchedulePlan>(() => loadInitialPlan(roster));
   const [savedSheetUrl, setSavedSheetUrl] = useState<string>(() => loadSavedSheetUrl());
-  const [importModalOpen, setImportModalOpen] = useState(false);
   const [sheetSyncing, setSheetSyncing] = useState(false);
   const [statusBanner, setStatusBanner] = useState<{
     type: 'info' | 'error';
@@ -98,7 +98,8 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('dashboard');
   const [scheduleFilter, setScheduleFilter] = useState<ScheduleFilterKey>('ALL');
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [scheduleFocusTool, setScheduleFocusTool] = useState<'absence' | 'rae'>('absence');
+  const [mobileAccountOpen, setMobileAccountOpen] = useState(false);
 
   // Firebase Auth + Realtime Cloud Sync state
   const [user, setUser] = useState<User | null>(null);
@@ -107,12 +108,10 @@ export default function App() {
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const skipNextCloudPushRef = useRef(false);
 
-  // Startup Firestore connectivity check
   useEffect(() => {
     testConnection();
   }, []);
 
-  // Auth readiness gate
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (currentUser) => {
       setUser(currentUser);
@@ -131,7 +130,6 @@ export default function App() {
     return unsub;
   }, []);
 
-  // Persist locally on every plan change
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_PLAN_KEY, JSON.stringify(plan));
@@ -140,7 +138,6 @@ export default function App() {
     }
   }, [plan]);
 
-  // Realtime Firestore subscription when signed in & verified
   const uid = user?.emailVerified ? user.uid : null;
   useEffect(() => {
     if (!authReady || !uid) return;
@@ -154,7 +151,6 @@ export default function App() {
     return unsub;
   }, [authReady, uid, plan.targetDate]);
 
-  // Debounced cloud push when dispatcher edits H-1 plan while signed in
   useEffect(() => {
     if (!authReady || !uid) return;
     if (skipNextCloudPushRef.current) {
@@ -211,7 +207,6 @@ export default function App() {
 
   const handleDateChange = (newDate: string) => {
     if (!newDate || newDate === plan.targetDate) return;
-    // If the active roster has an exact ISO date column for newDate, automatically sync crew ON/OFF status
     const exactIdx = roster.dateIsoList.indexOf(newDate);
     if (exactIdx >= 0) {
       setPlan(buildDailyPlanFromRoster(roster, exactIdx, newDate, false));
@@ -261,7 +256,7 @@ export default function App() {
     setPlan(buildDailyPlanFromRoster(parsed, matchedIdx, nextDate, false));
     setStatusBanner({
       type: 'info',
-      message: `Database roster berhasil diperbarui: ${parsed.personnel.length} AMT, ${parsed.allNopols.length} NOPOL, ${parsed.cadanganCount} Cadangan (${parsed.dayNumbers.length} hari).`,
+      message: `Master data berhasil diperbarui: ${parsed.personnel.length} AMT, ${parsed.allNopols.length} NOPOL, ${parsed.cadanganCount} Cadangan (${parsed.dayNumbers.length} hari).`,
     });
   };
 
@@ -280,7 +275,7 @@ export default function App() {
       }
 
       const label = outcome.gid
-        ? `Google Spreadsheet (Sheet #${outcome.gid})`
+        ? `Google Spreadsheet (Tab #${outcome.gid})`
         : 'Google Spreadsheet Roster';
       const parsed = parseRosterCsv(outcome.csvText, {
         sourceUrl: savedSheetUrl,
@@ -322,10 +317,11 @@ export default function App() {
     }
     const targetDate = getTomorrowIsoDate();
     const matchedIdx = findDayIndexForDate(master, targetDate);
-    setPlan(buildDailyPlanFromRoster(master, matchedIdx, targetDate, true));
+    setPlan(buildDailyPlanFromRoster(master, matchedIdx, targetDate, false));
     setStatusBanner({
       type: 'info',
-      message: 'Database dikembalikan ke Master Roster Desember 2026 (154 AMT · 34 NOPOL).',
+      message:
+        'Database direset bersih ke Master Roster Desember 2026 (154 AMT · 34 NOPOL).',
     });
   };
 
@@ -377,12 +373,20 @@ export default function App() {
     triggerJpgDownload(plan, { showReplacementTag: false, includeExtendedSummary: true });
   };
 
-  const handleJumpToScheduling = (filter?: string) => {
+  const handleJumpToScheduling = (
+    filter?: string,
+    focusTool?: 'absence' | 'rae',
+  ) => {
     if (filter) {
       setScheduleFilter(filter as ScheduleFilterKey);
     }
+    if (focusTool) {
+      setScheduleFocusTool(focusTool);
+    }
     setActiveTab('scheduling');
   };
+
+  const unresolvedAbsences = metrics.awak1BelumDiganti + metrics.awak2BelumDiganti;
 
   return (
     <div className="min-h-screen flex bg-[#F8FAFC] text-[#0F172A]">
@@ -397,30 +401,30 @@ export default function App() {
           cadanganCount: roster.cadanganCount,
           hasLinkedSheet: Boolean(savedSheetUrl),
         }}
-        unresolvedAbsences={metrics.awak1BelumDiganti + metrics.awak2BelumDiganti}
+        unresolvedAbsences={unresolvedAbsences}
         user={user}
         cloudSyncing={cloudSyncing}
-        onOpenImportModal={() => setImportModalOpen(true)}
         onSignIn={handleSignIn}
         onSignOut={handleSignOut}
-        mobileOpen={mobileMenuOpen}
-        onCloseMobile={() => setMobileMenuOpen(false)}
+        mobileAccountOpen={mobileAccountOpen}
+        onCloseMobileAccount={() => setMobileAccountOpen(false)}
       />
 
       <div className="flex-1 min-w-0 flex flex-col">
         <TopBar
           activeTab={activeTab}
           targetDate={plan.targetDate}
+          user={user}
           onDateChange={handleDateChange}
           onDownloadJpg={handleQuickDownload}
-          onOpenMobileMenu={() => setMobileMenuOpen(true)}
+          onOpenMobileAccount={() => setMobileAccountOpen(true)}
         />
 
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 p-3.5 sm:p-6 lg:p-8 pb-20 lg:pb-8 max-w-[1440px] w-full mx-auto">
           {statusBanner && (
             <div
               role={statusBanner.type === 'error' ? 'alert' : 'status'}
-              className={`mb-4 px-4 py-2.5 text-xs font-medium border rounded-md flex items-center justify-between ${
+              className={`mb-4 px-4 py-3 text-xs font-medium border rounded-xl flex items-center justify-between gap-3 ${
                 statusBanner.type === 'error'
                   ? 'text-red-900 bg-red-50 border-red-200'
                   : 'text-emerald-950 bg-emerald-50 border-emerald-200'
@@ -430,7 +434,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setStatusBanner(null)}
-                className="ml-4 text-current opacity-75 hover:opacity-100 cursor-pointer"
+                className="text-current font-semibold opacity-75 hover:opacity-100 shrink-0 cursor-pointer"
               >
                 Tutup
               </button>
@@ -441,7 +445,10 @@ export default function App() {
             <DashboardView
               plan={plan}
               metrics={metrics}
+              savedSheetUrl={savedSheetUrl}
+              onDateChange={handleDateChange}
               onGoToScheduling={handleJumpToScheduling}
+              onGoToMaster={() => setActiveTab('master')}
               onGoToOutput={() => setActiveTab('output')}
             />
           )}
@@ -453,16 +460,28 @@ export default function App() {
               savedSheetUrl={savedSheetUrl}
               sheetSyncing={sheetSyncing}
               activeFilter={scheduleFilter}
+              initialFocusTool={scheduleFocusTool}
               onFilterChange={setScheduleFilter}
               onDateChange={handleDateChange}
               onRosterDayChange={handleRosterDayChange}
-              onOpenImportModal={() => setImportModalOpen(true)}
+              onGoToMaster={() => setActiveTab('master')}
               onResyncSheetUrl={handleResyncSheetUrl}
-              onResetDefault={handleResetDefault}
               onApplyAbsence={handleApplyAbsence}
               onApplyFleet={handleApplyFleet}
               onAddManualRow={handleAddManualRow}
               onRemoveRow={handleRemoveRow}
+            />
+          )}
+
+          {activeTab === 'master' && (
+            <MasterDataView
+              roster={roster}
+              activeRosterDayNumber={plan.rosterDayNumber}
+              savedSheetUrl={savedSheetUrl}
+              sheetSyncing={sheetSyncing}
+              onApplyRoster={handleApplyImportedRoster}
+              onResyncSheetUrl={handleResyncSheetUrl}
+              onResetDefault={handleResetDefault}
             />
           )}
 
@@ -476,11 +495,10 @@ export default function App() {
         </main>
       </div>
 
-      <SpreadsheetImportModal
-        open={importModalOpen}
-        savedSheetUrl={savedSheetUrl}
-        onClose={() => setImportModalOpen(false)}
-        onApplyRoster={handleApplyImportedRoster}
+      <MobileBottomNav
+        activeTab={activeTab}
+        onSelectTab={setActiveTab}
+        unresolvedAbsences={unresolvedAbsences}
       />
     </div>
   );

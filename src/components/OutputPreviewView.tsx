@@ -59,13 +59,13 @@ export function OutputPreviewView({
       {/* Export Toolbar */}
       <section
         aria-label="Pengaturan Ekspor Output.JPG"
-        className="bg-white border border-slate-200 rounded-lg p-5 space-y-4"
+        className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4"
       >
-        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-3.5">
           <div className="flex-1 max-w-xl">
             <label
               htmlFor="output-doc-title"
-              className="block text-xs font-medium text-slate-600 mb-1"
+              className="block text-xs font-semibold text-slate-600 mb-1.5"
             >
               Judul Header Output.JPG
             </label>
@@ -74,25 +74,25 @@ export function OutputPreviewView({
               type="text"
               value={plan.documentTitle}
               onChange={(e) => onUpdateDocumentTitle(e.target.value)}
-              className="w-full px-3 py-2 text-sm font-semibold bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0B3B66]/30 focus:border-[#0B3B66]"
+              className="w-full h-11 px-3.5 text-xs sm:text-sm font-semibold bg-white border border-slate-300 rounded-xl text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0B3D6B]/20 focus:border-[#0B3D6B]"
             />
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="grid grid-cols-2 sm:flex sm:items-center gap-2.5">
             <button
               type="button"
               onClick={handleCopyWhatsApp}
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+              className="h-11 px-3.5 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-xl inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
             >
               {copiedWa ? (
                 <>
-                  <Check className="w-3.5 h-3.5 text-emerald-700" />
-                  <span>Ringkasan Disalin</span>
+                  <Check className="w-4 h-4 text-emerald-700 shrink-0" />
+                  <span>Disalin</span>
                 </>
               ) : (
                 <>
-                  <Copy className="w-3.5 h-3.5" />
-                  <span>Salin Ringkasan WA</span>
+                  <Copy className="w-4 h-4 shrink-0" />
+                  <span>Salin WA</span>
                 </>
               )}
             </button>
@@ -100,46 +100,46 @@ export function OutputPreviewView({
             <button
               type="button"
               onClick={handleDownload}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium text-white bg-[#0B3B66] hover:bg-[#082D4F] rounded-md transition-colors whitespace-nowrap cursor-pointer"
+              className="h-11 px-4 text-xs sm:text-sm font-semibold text-white bg-[#0B3D6B] hover:bg-[#092F54] rounded-xl inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
             >
-              <Download className="w-4 h-4" />
+              <Download className="w-4 h-4 shrink-0" />
               <span>Download Output.JPG</span>
             </button>
           </div>
         </div>
 
-        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-4 text-xs">
-          <div className="flex flex-wrap items-center gap-5">
-            <label className="inline-flex items-center gap-2 text-slate-700 cursor-pointer">
+        <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-5">
+            <label className="inline-flex items-center gap-2 text-slate-700 cursor-pointer min-h-[32px]">
               <input
                 type="checkbox"
                 checked={showReplacementTag}
                 onChange={(e) => setShowReplacementTag(e.target.checked)}
-                className="rounded border-slate-300 text-[#0B3B66] focus:ring-[#0B3B66]"
+                className="w-4 h-4 rounded border-slate-300 text-[#0B3D6B] focus:ring-[#0B3D6B]"
               />
-              <span>Tampilkan label &ldquo;(PENGGANTI)&rdquo; pada MT Pengganti</span>
+              <span>Tampilkan label &ldquo;(PENGGANTI)&rdquo; pada AMT Pengganti</span>
             </label>
 
-            <label className="inline-flex items-center gap-2 text-slate-700 cursor-pointer">
+            <label className="inline-flex items-center gap-2 text-slate-700 cursor-pointer min-h-[32px]">
               <input
                 type="checkbox"
                 checked={includeExtendedSummary}
                 onChange={(e) => setIncludeExtendedSummary(e.target.checked)}
-                className="rounded border-slate-300 text-[#0B3B66] focus:ring-[#0B3B66]"
+                className="w-4 h-4 rounded border-slate-300 text-[#0B3D6B] focus:ring-[#0B3D6B]"
               />
-              <span>Sertakan total RAE Balikpapan, RAE Berau &amp; Absensi di kotak ringkasan</span>
+              <span>Sertakan total RAE &amp; Absensi di kotak ringkasan</span>
             </label>
           </div>
 
-          <div className="font-mono text-[11px] text-slate-500">
-            Resolusi 2160px · JPEG 95% · {plan.rows.length} baris jadwal
+          <div className="font-mono text-[11px] text-slate-500 tabular-nums">
+            Resolusi 2160px · JPEG 95% · {plan.rows.length} baris
           </div>
         </div>
 
         {downloadMessage && (
           <div
             role="status"
-            className="text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md px-3 py-2"
+            className="text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3.5 py-2.5"
           >
             {downloadMessage}
           </div>
@@ -149,7 +149,7 @@ export function OutputPreviewView({
       {/* High-Resolution Canvas Sheet Preview */}
       <section
         aria-label="Pratinjau Lembar Jadwal Plan Kerja Output.JPG"
-        className="bg-slate-200/70 border border-slate-300 rounded-lg p-3 sm:p-5 overflow-x-auto"
+        className="bg-slate-200/70 border border-slate-300 rounded-xl p-2 sm:p-5 overflow-x-auto"
       >
         <div className="bg-white shadow-sm border border-slate-300 mx-auto max-w-[1200px]">
           <canvas

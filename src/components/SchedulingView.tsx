@@ -1,7 +1,17 @@
-import React, { useMemo, useState } from 'react';
-import { FileSpreadsheet, Loader2, Plus, RefreshCw, RotateCcw, Search, Trash2 } from 'lucide-react';
 import {
-  defaultKeteranganForAssignment,
+  Calendar,
+  Check,
+  Database,
+  MapPin,
+  Plus,
+  RefreshCw,
+  Search,
+  Trash2,
+  UserMinus,
+} from 'lucide-react';
+import { FormEvent, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  formatIndonesianDateShort,
   getAvailableReplacements,
 } from '../utils/scheduleEngine';
 import {
@@ -9,7 +19,7 @@ import {
   DailySchedulePlan,
   FleetAssignmentType,
   ParsedRoster,
-  ShiftCategory,
+  ScheduleRow,
 } from '../utils/types';
 
 export type ScheduleFilterKey =
@@ -17,8 +27,7 @@ export type ScheduleFilterKey =
   | 'ABSENCE'
   | 'RAE_BALIKPAPAN'
   | 'RAE_BERAU'
-  | 'OPERASIONAL'
-  | 'MAINTENANCE';
+  | 'OPERASIONAL';
 
 interface SchedulingViewProps {
   plan: DailySchedulePlan;
@@ -26,12 +35,12 @@ interface SchedulingViewProps {
   savedSheetUrl: string;
   sheetSyncing: boolean;
   activeFilter: ScheduleFilterKey;
+  initialFocusTool?: 'absence' | 'rae';
   onFilterChange: (filter: ScheduleFilterKey) => void;
-  onDateChange: (newDate: string) => void;
+  onDateChange: (date: string) => void;
   onRosterDayChange: (dayIndex: number) => void;
-  onOpenImportModal: () => void;
+  onGoToMaster: () => void;
   onResyncSheetUrl: () => void;
-  onResetDefault: () => void;
   onApplyAbsence: (
     rowId: string,
     role: 'awak1' | 'awak2',
@@ -56,21 +65,74 @@ interface SchedulingViewProps {
   onRemoveRow: (rowId: string) => void;
 }
 
-const JAM_OPTIONS = ['03:30', '05:00', '07:30', ''];
+const ASSIGNMENT_OPTIONS: {
+  value: FleetAssignmentType;
+  label: string;
+  shortLabel: string;
+  defaultKeterangan: string;
+  defaultJam: string;
+}[] = [
+  {
+    value: FleetAssignmentType.RAE_BALIKPAPAN,
+    label: 'RAE Balikpapan',
+    shortLabel: 'RAE BPN',
+    defaultKeterangan: 'RAE BALIKPAPAN',
+    defaultJam: '03:30',
+  },
+  {
+    value: FleetAssignmentType.RAE_BERAU,
+    label: 'RAE Berau',
+    shortLabel: 'RAE Berau',
+    defaultKeterangan: 'RAE BERAU',
+    defaultJam: '03:30',
+  },
+  {
+    value: FleetAssignmentType.OPERASIONAL,
+    label: 'Operasional',
+    shortLabel: 'Operasional',
+    defaultKeterangan: 'SHIFT 1',
+    defaultJam: '03:30',
+  },
+  {
+    value: FleetAssignmentType.MAINTENANCE,
+    label: 'Maintenance',
+    shortLabel: 'Maint',
+    defaultKeterangan: 'MAINTENANCE',
+    defaultJam: '00:00',
+  },
+];
 
-const PRESET_KETERANGAN = [
+const QUICK_KETERANGAN_CHOICES = [
   'SHIFT 1',
   'SHIFT 2',
-  'MT MELAK',
-  'MT TURBO LANJUT RAE BPN',
-  'RAE BALIKPAPAN',
-  'RAE BERAU',
-  'MT PRIORITAS LUAR KOTA',
-  'SHIFT 1 MT PRIORITAS LUAR KOTA',
-  'SHIFT 2 SAMBUT MT',
-  'SAMBUT MT MELAK',
-  'MT MAINTENANCE',
+  'MT PRIORITAS',
+  'MT SAMBUT MELAK',
+] as const;
+
+const KETERANGAN_OPTIONS: { value: string; label: string }[] = [
+  { value: 'SHIFT 1', label: 'SHIFT 1' },
+  { value: 'SHIFT 2', label: 'SHIFT 2' },
+  { value: 'MT PRIORITAS', label: 'MT PRIORITAS' },
+  { value: 'MT SAMBUT MELAK', label: 'MT SAMBUT MELAK' },
+  { value: 'MT PRIORITAS LUAR KOTA', label: 'MT PRIORITAS LUAR KOTA' },
+  { value: 'RAE BALIKPAPAN', label: 'RAE BALIKPAPAN' },
+  { value: 'RAE BERAU', label: 'RAE BERAU' },
+  { value: 'MAINTENANCE', label: 'MAINTENANCE' },
+  { value: '', label: '— Tanpa Keterangan —' },
 ];
+
+function getFleetLabel(type: FleetAssignmentType): string {
+  switch (type) {
+    case FleetAssignmentType.RAE_BALIKPAPAN:
+      return 'RAE Balikpapan';
+    case FleetAssignmentType.RAE_BERAU:
+      return 'RAE Berau';
+    case FleetAssignmentType.MAINTENANCE:
+      return 'Maintenance';
+    default:
+      return 'Operasional';
+  }
+}
 
 export function SchedulingView({
   plan,
@@ -78,91 +140,275 @@ export function SchedulingView({
   savedSheetUrl,
   sheetSyncing,
   activeFilter,
+  initialFocusTool = 'absence',
   onFilterChange,
   onDateChange,
   onRosterDayChange,
-  onOpenImportModal,
+  onGoToMaster,
   onResyncSheetUrl,
-  onResetDefault,
   onApplyAbsence,
   onApplyFleet,
   onAddManualRow,
   onRemoveRow,
 }: SchedulingViewProps) {
-  // Search query
-  const [searchQuery, setSearchQuery] = useState('');
+  const toolsAnchorRef = useRef<HTMLDivElement | null>(null);
+  const [mobileActiveTool, setMobileActiveTool] = useState<'absence' | 'rae'>(
+    initialFocusTool,
+  );
 
-  // Quick Form 1: Absensi Awak I / II (Sakit & Izin) -> MT Pengganti
-  const [absRowId, setAbsRowId] = useState<string>(plan.rows[0]?.id || '');
-  const [absRole, setAbsRole] = useState<'awak1' | 'awak2'>('awak1');
-  const [absStatus, setAbsStatus] = useState<AttendanceStatus>(AttendanceStatus.SAKIT);
-  const [absReplacement, setAbsReplacement] = useState<string>('');
-  const [absCustomReplacement, setAbsCustomReplacement] = useState<string>('');
-  const [absNote, setAbsNote] = useState<string>('');
-  const [absFeedback, setAbsFeedback] = useState<string>('');
+  // Sync mobile active tool when navigated from Dashboard Quick Actions
+  useEffect(() => {
+    setMobileActiveTool(initialFocusTool);
+  }, [initialFocusTool]);
 
-  // Quick Form 2: Penugasan Nomor Polisi (RAE Balikpapan / RAE Berau / Operasional)
-  const [fleetRowId, setFleetRowId] = useState<string>(plan.rows[0]?.id || '');
+  // Tool 1: Awak I / II (Sakit & Izin) -> MT Pengganti
+  const [selectedAbsenceRowId, setSelectedAbsenceRowId] = useState<string>(
+    plan.rows[0]?.id || '',
+  );
+  const [absenceRole, setAbsenceRole] = useState<'awak1' | 'awak2'>('awak1');
+  const [absenceStatus, setAbsenceStatus] = useState<AttendanceStatus>(
+    AttendanceStatus.SAKIT,
+  );
+  const [replacementChoice, setReplacementChoice] = useState<string>('');
+  const [customReplacement, setCustomReplacement] = useState<string>('');
+  const [absenceNote, setAbsenceNote] = useState<string>('');
+  const [absenceSavedFlash, setAbsenceSavedFlash] = useState<string | null>(null);
+
+  // Tool 2: Nomor Polisi (RAE Balikpapan / RAE Berau)
+  const [selectedFleetRowId, setSelectedFleetRowId] = useState<string>(
+    plan.rows[0]?.id || '',
+  );
   const [fleetType, setFleetType] = useState<FleetAssignmentType>(
     FleetAssignmentType.RAE_BALIKPAPAN,
   );
   const [fleetJam, setFleetJam] = useState<string>('03:30');
-  const [fleetKet, setFleetKet] = useState<string>('RAE BALIKPAPAN');
-  const [fleetFeedback, setFleetFeedback] = useState<string>('');
+  const [fleetKeterangan, setFleetKeterangan] = useState<string>('RAE BALIKPAPAN');
+  const [fleetSavedFlash, setFleetSavedFlash] = useState<string | null>(null);
 
-  // Add manual unit row form
-  const [showAddForm, setShowAddForm] = useState(false);
-  const [manualNopol, setManualNopol] = useState('');
-  const [manualJam, setManualJam] = useState('03:30');
-  const [manualAwak1, setManualAwak1] = useState('');
-  const [manualAwak2, setManualAwak2] = useState('');
-  const [manualFleet, setManualFleet] = useState<FleetAssignmentType>(
+  // Add manual unit row drawer
+  const [showAddRow, setShowAddRow] = useState(false);
+  const [newNopol, setNewNopol] = useState('');
+  const [newJam, setNewJam] = useState('03:30');
+  const [newAwak1, setNewAwak1] = useState('');
+  const [newAwak2, setNewAwak2] = useState('');
+  const [newFleetType, setNewFleetType] = useState<FleetAssignmentType>(
     FleetAssignmentType.OPERASIONAL,
   );
-  const [manualKet, setManualKet] = useState('SHIFT 1');
-  const [manualError, setManualError] = useState('');
+  const [newKeterangan, setNewKeterangan] = useState('SHIFT 1');
 
-  // Keep selected row IDs valid if plan changes
-  const effectiveAbsRowId = plan.rows.some((r) => r.id === absRowId)
-    ? absRowId
-    : plan.rows[0]?.id || '';
-  const effectiveFleetRowId = plan.rows.some((r) => r.id === fleetRowId)
-    ? fleetRowId
-    : plan.rows[0]?.id || '';
+  // Search
+  const [searchQuery, setSearchQuery] = useState('');
 
-  const selectedAbsRow = plan.rows.find((r) => r.id === effectiveAbsRowId);
+  // Keep selected rows valid when plan changes (e.g., date/roster switch)
+  useEffect(() => {
+    if (plan.rows.length > 0 && !plan.rows.some((r) => r.id === selectedAbsenceRowId)) {
+      setSelectedAbsenceRowId(plan.rows[0].id);
+    }
+    if (plan.rows.length > 0 && !plan.rows.some((r) => r.id === selectedFleetRowId)) {
+      setSelectedFleetRowId(plan.rows[0].id);
+    }
+  }, [plan.rows, selectedAbsenceRowId, selectedFleetRowId]);
 
-  const candidatesAwak1 = useMemo(
-    () => getAvailableReplacements(plan, 'awak1'),
-    [plan],
+  const activeAbsenceRow = useMemo(
+    () => plan.rows.find((r) => r.id === selectedAbsenceRowId) || plan.rows[0],
+    [plan.rows, selectedAbsenceRowId],
   );
-  const candidatesAwak2 = useMemo(
-    () => getAvailableReplacements(plan, 'awak2'),
-    [plan],
-  );
-  const activeQuickCandidates = absRole === 'awak1' ? candidatesAwak1 : candidatesAwak2;
 
-  const currentDayIndex = Math.max(
-    0,
-    roster.dayNumbers.findIndex((d) => d === plan.rosterDayNumber),
+  const activeAbsenceSlot = activeAbsenceRow
+    ? absenceRole === 'awak1'
+      ? activeAbsenceRow.awak1
+      : activeAbsenceRow.awak2
+    : null;
+
+  const replacementCandidates = useMemo(
+    () => getAvailableReplacements(plan, absenceRole, activeAbsenceRow?.id),
+    [plan, absenceRole, activeAbsenceRow?.id],
   );
+
+  const activeFleetRow = useMemo(
+    () => plan.rows.find((r) => r.id === selectedFleetRowId) || plan.rows[0],
+    [plan.rows, selectedFleetRowId],
+  );
+
+  // Sync default replacement dropdown when selecting row/role
+  const handlePickRowForAbsence = (row: ScheduleRow, role: 'awak1' | 'awak2') => {
+    const slot = role === 'awak1' ? row.awak1 : row.awak2;
+    setSelectedAbsenceRowId(row.id);
+    setAbsenceRole(role);
+    setAbsenceStatus(
+      slot.status === AttendanceStatus.HADIR ? AttendanceStatus.SAKIT : slot.status,
+    );
+    setReplacementChoice(slot.replacementName || '');
+    setCustomReplacement('');
+    setAbsenceNote(slot.note || '');
+    setMobileActiveTool('absence');
+    toolsAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const handleSubmitAbsence = (e: FormEvent) => {
+    e.preventDefault();
+    if (!activeAbsenceRow) return;
+
+    const finalReplacement =
+      absenceStatus === AttendanceStatus.HADIR
+        ? ''
+        : (customReplacement.trim() || replacementChoice.trim()).toUpperCase();
+
+    onApplyAbsence(
+      activeAbsenceRow.id,
+      absenceRole,
+      absenceStatus,
+      finalReplacement,
+      absenceNote.trim(),
+    );
+
+    const roleLabel = absenceRole === 'awak1' ? 'Awak I' : 'Awak II';
+    const statusLabel =
+      absenceStatus === AttendanceStatus.HADIR
+        ? 'Hadir'
+        : absenceStatus === AttendanceStatus.SAKIT
+          ? 'Sakit'
+          : 'Izin';
+    setAbsenceSavedFlash(
+      `${activeAbsenceRow.nopol} (${roleLabel}) → ${statusLabel}${
+        finalReplacement ? ` · Pengganti: ${finalReplacement}` : ''
+      }`,
+    );
+    setCustomReplacement('');
+    setTimeout(() => setAbsenceSavedFlash(null), 4000);
+  };
+
+  const handleSelectFleetType = (nextType: FleetAssignmentType) => {
+    setFleetType(nextType);
+    const meta = ASSIGNMENT_OPTIONS.find((opt) => opt.value === nextType);
+    if (meta) {
+      setFleetKeterangan(meta.defaultKeterangan);
+      setFleetJam(meta.defaultJam);
+    }
+  };
+
+  const handleSubmitFleet = (e: FormEvent) => {
+    e.preventDefault();
+    if (!activeFleetRow) return;
+    onApplyFleet(activeFleetRow.id, fleetType, fleetJam, fleetKeterangan);
+    setFleetSavedFlash(
+      `${activeFleetRow.nopol} → ${getFleetLabel(fleetType)} (${fleetJam})`,
+    );
+    setTimeout(() => setFleetSavedFlash(null), 4000);
+  };
+
+  const handleRowKeteranganChange = (row: ScheduleRow, nextKet: string) => {
+    if (nextKet === 'RAE BALIKPAPAN') {
+      onApplyFleet(
+        row.id,
+        FleetAssignmentType.RAE_BALIKPAPAN,
+        row.jam || '03:30',
+        'RAE BALIKPAPAN',
+      );
+      return;
+    }
+    if (nextKet === 'RAE BERAU') {
+      onApplyFleet(
+        row.id,
+        FleetAssignmentType.RAE_BERAU,
+        row.jam || '03:30',
+        'RAE BERAU',
+      );
+      return;
+    }
+    if (nextKet === 'MAINTENANCE') {
+      onApplyFleet(row.id, FleetAssignmentType.MAINTENANCE, '', 'MAINTENANCE');
+      return;
+    }
+    if (nextKet === 'SHIFT 1') {
+      onApplyFleet(row.id, FleetAssignmentType.OPERASIONAL, '03:30', 'SHIFT 1');
+      return;
+    }
+    if (nextKet === 'SHIFT 2') {
+      onApplyFleet(row.id, FleetAssignmentType.OPERASIONAL, '07:30', 'SHIFT 2');
+      return;
+    }
+    if (nextKet === '') {
+      onApplyFleet(row.id, FleetAssignmentType.OPERASIONAL, '05:00', '');
+      return;
+    }
+    const nextAssignment =
+      row.fleetAssignment === FleetAssignmentType.MAINTENANCE
+        ? FleetAssignmentType.OPERASIONAL
+        : row.fleetAssignment;
+    onApplyFleet(row.id, nextAssignment, row.jam || '03:30', nextKet);
+  };
+
+  const handleSubmitAddRow = (e: FormEvent) => {
+    e.preventDefault();
+    if (!newNopol.trim() || !newAwak1.trim()) return;
+    onAddManualRow({
+      nopol: newNopol.trim().toUpperCase(),
+      jam: newJam,
+      awak1Name: newAwak1.trim().toUpperCase(),
+      awak2Name: newAwak2.trim().toUpperCase(),
+      fleetAssignment: newFleetType,
+      keterangan: newKeterangan.trim().toUpperCase(),
+    });
+    setNewNopol('');
+    setNewAwak1('');
+    setNewAwak2('');
+    setShowAddRow(false);
+  };
+
+  // Counts for filter buttons
+  const filterCounts = useMemo(() => {
+    let absence = 0;
+    let raeBpn = 0;
+    let raeBerau = 0;
+    let operasional = 0;
+    for (const r of plan.rows) {
+      if (
+        r.awak1.status !== AttendanceStatus.HADIR ||
+        r.awak2.status !== AttendanceStatus.HADIR
+      ) {
+        absence += 1;
+      }
+      if (r.fleetAssignment === FleetAssignmentType.RAE_BALIKPAPAN) raeBpn += 1;
+      if (r.fleetAssignment === FleetAssignmentType.RAE_BERAU) raeBerau += 1;
+      if (r.fleetAssignment !== FleetAssignmentType.MAINTENANCE) operasional += 1;
+    }
+    return {
+      ALL: plan.rows.length,
+      ABSENCE: absence,
+      RAE_BALIKPAPAN: raeBpn,
+      RAE_BERAU: raeBerau,
+      OPERASIONAL: operasional,
+    };
+  }, [plan.rows]);
 
   const filteredRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return plan.rows.filter((row) => {
-      if (activeFilter === 'ABSENCE') {
-        const hasAbsence =
-          row.awak1.status !== AttendanceStatus.HADIR ||
-          row.awak2.status !== AttendanceStatus.HADIR;
-        if (!hasAbsence) return false;
-      } else if (activeFilter === 'RAE_BALIKPAPAN') {
-        if (row.fleetAssignment !== FleetAssignmentType.RAE_BALIKPAPAN) return false;
-      } else if (activeFilter === 'RAE_BERAU') {
-        if (row.fleetAssignment !== FleetAssignmentType.RAE_BERAU) return false;
-      } else if (activeFilter === 'OPERASIONAL') {
-        if (row.fleetAssignment !== FleetAssignmentType.OPERASIONAL) return false;
-      } else if (activeFilter === 'MAINTENANCE') {
-        if (row.fleetAssignment !== FleetAssignmentType.MAINTENANCE) return false;
+      if (
+        activeFilter === 'ABSENCE' &&
+        row.awak1.status === AttendanceStatus.HADIR &&
+        row.awak2.status === AttendanceStatus.HADIR
+      ) {
+        return false;
+      }
+      if (
+        activeFilter === 'RAE_BALIKPAPAN' &&
+        row.fleetAssignment !== FleetAssignmentType.RAE_BALIKPAPAN
+      ) {
+        return false;
+      }
+      if (
+        activeFilter === 'RAE_BERAU' &&
+        row.fleetAssignment !== FleetAssignmentType.RAE_BERAU
+      ) {
+        return false;
+      }
+      if (
+        activeFilter === 'OPERASIONAL' &&
+        row.fleetAssignment === FleetAssignmentType.MAINTENANCE
+      ) {
+        return false;
       }
 
       if (!q) return true;
@@ -177,896 +423,952 @@ export function SchedulingView({
     });
   }, [plan.rows, activeFilter, searchQuery]);
 
-  const handleQuickAbsenceSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!effectiveAbsRowId) return;
-    const chosenReplacement =
-      absStatus === AttendanceStatus.HADIR
-        ? ''
-        : (absCustomReplacement.trim() || absReplacement.trim()).toUpperCase();
-
-    if (absStatus !== AttendanceStatus.HADIR && !chosenReplacement) {
-      setAbsFeedback('Pilih atau ketik Nama MT Pengganti terlebih dahulu.');
-      return;
-    }
-
-    onApplyAbsence(effectiveAbsRowId, absRole, absStatus, chosenReplacement, absNote);
-    const targetPlate = selectedAbsRow?.nopol || '';
-    setAbsFeedback(
-      absStatus === AttendanceStatus.HADIR
-        ? `Status ${absRole === 'awak1' ? 'Awak I' : 'Awak II'} (${targetPlate}) dikembalikan ke Hadir.`
-        : `${absRole === 'awak1' ? 'Awak I' : 'Awak II'} (${targetPlate}) ditandai ${absStatus} → Pengganti: ${chosenReplacement}.`,
-    );
-    setAbsCustomReplacement('');
-    setAbsNote('');
-  };
-
-  const handleQuickFleetSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!effectiveFleetRowId) return;
-    onApplyFleet(effectiveFleetRowId, fleetType, fleetJam, fleetKet);
-    const row = plan.rows.find((r) => r.id === effectiveFleetRowId);
-    setFleetFeedback(
-      `NOPOL ${row?.nopol || ''} ditetapkan ke ${fleetType.replace('_', ' ')} (${fleetKet || '-'}).`,
-    );
-  };
-
-  const handleManualAddSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!manualNopol.trim()) {
-      setManualError('Nomor Polisi wajib diisi.');
-      return;
-    }
-    setManualError('');
-    onAddManualRow({
-      nopol: manualNopol,
-      jam: manualJam,
-      awak1Name: manualAwak1,
-      awak2Name: manualAwak2,
-      fleetAssignment: manualFleet,
-      keterangan: manualKet,
-    });
-    setManualNopol('');
-    setManualAwak1('');
-    setManualAwak2('');
-    setShowAddForm(false);
-  };
-
-  const filterTabs: { key: ScheduleFilterKey; label: string }[] = [
-    { key: 'ALL', label: `Semua (${plan.rows.length})` },
-    { key: 'ABSENCE', label: 'Sakit & Izin' },
-    { key: 'RAE_BALIKPAPAN', label: 'RAE Balikpapan' },
-    { key: 'RAE_BERAU', label: 'RAE Berau' },
-    { key: 'OPERASIONAL', label: 'Operasional' },
-    { key: 'MAINTENANCE', label: 'Maintenance' },
-  ];
+  const currentRosterDayIdx = Math.max(
+    0,
+    roster.dayNumbers.indexOf(plan.rosterDayNumber),
+  );
 
   return (
-    <div className="space-y-6">
-      {/* Top Schedule Controls Bar */}
-      <section
-        aria-label="Pengaturan Siklus dan Tanggal Penjadwalan H-1"
-        className="bg-white border border-slate-200 rounded-lg p-4 space-y-3"
-      >
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div className="flex flex-wrap items-end gap-4">
-            <div>
-              <label
-                htmlFor="sched-target-date"
-                className="block text-xs font-medium text-slate-600 mb-1"
-              >
-                Tanggal Plan Kerja (H-1)
-              </label>
-              <input
-                id="sched-target-date"
-                type="date"
-                value={plan.targetDate}
-                onChange={(e) => {
-                  if (e.target.value) onDateChange(e.target.value);
-                }}
-                className="px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0B3B66]/30 focus:border-[#0B3B66]"
-              />
-            </div>
+    <div className="space-y-5">
+      {/* Date & Roster Context Strip */}
+      <section className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <label className="flex items-center gap-2 h-10 px-3 rounded-lg border border-slate-200 bg-slate-50 text-xs">
+            <Calendar className="w-3.5 h-3.5 text-[#0B3D6B] shrink-0" />
+            <span className="text-slate-500 font-medium">Tgl H-1</span>
+            <input
+              type="date"
+              aria-label="Tanggal jadwal H-1"
+              value={plan.targetDate}
+              onChange={(e) => {
+                if (e.target.value) onDateChange(e.target.value);
+              }}
+              className="bg-transparent font-mono font-bold text-slate-900 focus:outline-none"
+            />
+          </label>
 
-            <div>
-              <label
-                htmlFor="sched-roster-day"
-                className="block text-xs font-medium text-slate-600 mb-1"
-              >
-                Tanggal Kolom Roster Database
-              </label>
-              <select
-                id="sched-roster-day"
-                value={currentDayIndex}
-                onChange={(e) => onRosterDayChange(Number(e.target.value))}
-                className="px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0B3B66]/30 focus:border-[#0B3B66]"
-              >
-                {roster.dayNumbers.map((dayNum, idx) => (
-                  <option key={`${dayNum}-${idx}`} value={idx}>
-                    {roster.dateIsoList[idx]
-                      ? `${roster.dayLabels[idx]} (${roster.dateIsoList[idx]})`
-                      : `Hari ke-${dayNum} (${roster.dayLabels[idx] || '-'})`}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={onOpenImportModal}
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#0B3B66] bg-slate-50 hover:bg-slate-100 border border-[#0B3B66]/30 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+          <label className="flex items-center gap-2 h-10 px-3 rounded-lg border border-slate-200 bg-slate-50 text-xs">
+            <span className="text-slate-500 font-medium">Kolom Roster</span>
+            <select
+              aria-label="Pilih kolom tanggal roster"
+              value={currentRosterDayIdx}
+              onChange={(e) => onRosterDayChange(Number(e.target.value))}
+              className="bg-transparent font-mono font-bold text-slate-900 focus:outline-none cursor-pointer"
             >
-              <FileSpreadsheet className="w-3.5 h-3.5" />
-              <span>Import Link Spreadsheet</span>
-            </button>
-            {savedSheetUrl && (
-              <button
-                type="button"
-                disabled={sheetSyncing}
-                onClick={onResyncSheetUrl}
-                className="inline-flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 disabled:opacity-50 border border-slate-300 rounded-md transition-colors whitespace-nowrap cursor-pointer"
-              >
-                {sheetSyncing ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <RefreshCw className="w-3.5 h-3.5" />
-                )}
-                <span>Sinkron Ulang</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onResetDefault}
-              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-md transition-colors whitespace-nowrap cursor-pointer"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span>Reset Master</span>
-            </button>
-          </div>
+              {roster.dayNumbers.map((dayNum, idx) => (
+                <option key={`${dayNum}-${idx}`} value={idx}>
+                  {roster.dayLabels[idx] || `Tgl ${dayNum}`}
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
 
-        {/* Active Roster Database Summary Strip */}
-        <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono">
-            <span>
-              Database: <strong className="text-slate-900">{roster.personnel.length} AMT</strong>
-            </span>
-            <span>
-              Armada: <strong className="text-slate-900">{roster.allNopols.length} Nopol</strong>
-            </span>
-            <span>
-              Cadangan: <strong className="text-slate-900">{roster.cadanganCount} Kru</strong>
-            </span>
-            <span>
-              Periode: <strong className="text-slate-900">{roster.dayNumbers.length} Hari</strong>
-            </span>
-          </div>
-          <div className="text-slate-500 truncate max-w-md">
-            Sumber: <span className="font-medium text-slate-700">{roster.sourceLabel || roster.title}</span>
-          </div>
+        <div className="flex items-center gap-2">
+          {savedSheetUrl ? (
+            <button
+              type="button"
+              onClick={onResyncSheetUrl}
+              disabled={sheetSyncing}
+              className="h-10 px-3.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${sheetSyncing ? 'animate-spin' : ''}`} />
+              <span>{sheetSyncing ? 'Memperbarui...' : 'Sync Spreadsheet'}</span>
+            </button>
+          ) : null}
+          <button
+            type="button"
+            onClick={onGoToMaster}
+            className="h-10 px-3.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+          >
+            <Database className="w-3.5 h-3.5 text-[#0B3D6B]" />
+            <span>Master Spreadsheet</span>
+          </button>
         </div>
       </section>
 
-      {/* Two Dedicated Data-Processing Forms for H-1 */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Form 1: Awak I / II (Izin & Sakit) -> Nama MT Pengganti */}
-        <section
-          aria-label="Proses Data Awak Sakit atau Izin ke MT Pengganti"
-          className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col"
+      {/* Mobile Tool Switcher (keeps mobile clean so only 1 form is open at a time) */}
+      <div ref={toolsAnchorRef} className="lg:hidden grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          onClick={() => setMobileActiveTool('absence')}
+          className={`h-11 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border whitespace-nowrap transition-colors cursor-pointer ${
+            mobileActiveTool === 'absence'
+              ? 'bg-[#0B3D6B] text-white border-[#0B3D6B]'
+              : 'bg-white text-slate-700 border-slate-200'
+          }`}
         >
-          <div className="mb-4">
-            <h2 className="text-sm font-semibold text-slate-900">
-              1. Proses Absensi Awak I / II (Sakit &amp; Izin) → MT Pengganti
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Tandai Awak I atau Awak II yang Sakit/Izin lalu pilih personel MT Pengganti dari kru Standby/OFF.
-            </p>
-          </div>
-
-          <form onSubmit={handleQuickAbsenceSubmit} className="flex-1 flex flex-col justify-between gap-3.5">
-            <div className="space-y-3.5">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label
-                  htmlFor="abs-unit-select"
-                  className="block text-xs font-medium text-slate-700 mb-1"
-                >
-                  Pilih Unit / NOPOL
-                </label>
-                <select
-                  id="abs-unit-select"
-                  value={effectiveAbsRowId}
-                  onChange={(e) => setAbsRowId(e.target.value)}
-                  className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0B3B66]/30 focus:border-[#0B3B66]"
-                >
-                  {plan.rows
-                    .filter((r) => r.fleetAssignment !== FleetAssignmentType.MAINTENANCE)
-                    .map((row) => (
-                      <option key={row.id} value={row.id}>
-                        {row.nopol} [{row.jam || '-'}] — {row.awak1.originalName || '-'} / {row.awak2.originalName || '-'}
-                      </option>
-                    ))}
-                </select>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="abs-role-select"
-                  className="block text-xs font-medium text-slate-700 mb-1"
-                >
-                  Posisi Awak
-                </label>
-                <select
-                  id="abs-role-select"
-                  value={absRole}
-                  onChange={(e) => setAbsRole(e.target.value as 'awak1' | 'awak2')}
-                  className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0B3B66]/30 focus:border-[#0B3B66]"
-                >
-                  <option value="awak1">
-                    Awak I ({selectedAbsRow?.awak1.originalName || '-'})
-                  </option>
-                  <option value="awak2">
-                    Awak II ({selectedAbsRow?.awak2.originalName || '-'})
-                  </option>
-                </select>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label
-                  htmlFor="abs-status-select"
-                  className="block text-xs font-medium text-slate-700 mb-1"
-                >
-                  Status Kehadiran
-                </label>
-                <select
-                  id="abs-status-select"
-                  value={absStatus}
-                  onChange={(e) => setAbsStatus(e.target.value as AttendanceStatus)}
-                  className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0B3B66]/30 focus:border-[#0B3B66]"
-                >
-                  <option value={AttendanceStatus.SAKIT}>Sakit</option>
-                  <option value={AttendanceStatus.IZIN}>Izin</option>
-                  <option value={AttendanceStatus.HADIR}>Hadir (Batalkan Absensi)</option>
-                </select>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="abs-replacement-select"
-                  className="block text-xs font-medium text-slate-700 mb-1"
-                >
-                  Nama MT Pengganti (Standby / OFF)
-                </label>
-                <select
-                  id="abs-replacement-select"
-                  value={absReplacement}
-                  disabled={absStatus === AttendanceStatus.HADIR}
-                  onChange={(e) => setAbsReplacement(e.target.value)}
-                  className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md text-slate-900 disabled:bg-slate-100 disabled:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#0B3B66]/30 focus:border-[#0B3B66]"
-                >
-                  <option value="">-- Pilih Kru Pengganti --</option>
-                  {activeQuickCandidates.map((cand) => (
-                    <option key={`${cand.name}-${cand.preferredRole}`} value={cand.name}>
-                      {cand.name} ({cand.sourceStatus}
-                      {cand.alreadyAssignedCount > 0 ? ' · Sudah bertugas' : ''})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label
-                  htmlFor="abs-custom-replacement"
-                  className="block text-xs font-medium text-slate-700 mb-1"
-                >
-                  Atau Ketik Nama Pengganti Manual
-                </label>
-                <input
-                  id="abs-custom-replacement"
-                  type="text"
-                  disabled={absStatus === AttendanceStatus.HADIR}
-                  value={absCustomReplacement}
-                  onChange={(e) => setAbsCustomReplacement(e.target.value)}
-                  placeholder="Opsional jika di luar daftar"
-                  className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md text-slate-900 disabled:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0B3B66]/30 focus:border-[#0B3B66]"
-                />
-              </div>
-              <div>
-                <label
-                  htmlFor="abs-note-input"
-                  className="block text-xs font-medium text-slate-700 mb-1"
-                >
-                  Catatan (Opsional)
-                </label>
-                <input
-                  id="abs-note-input"
-                  type="text"
-                  disabled={absStatus === AttendanceStatus.HADIR}
-                  value={absNote}
-                  onChange={(e) => setAbsNote(e.target.value)}
-                  placeholder="Mis. Surat dokter / izin keluarga"
-                  className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md text-slate-900 disabled:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0B3B66]/30 focus:border-[#0B3B66]"
-                />
-              </div>
-            </div>
-
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-              <div className="text-xs text-slate-600 min-h-[1rem]" role="status">
-                {absFeedback}
-              </div>
-              <button
-                type="submit"
-                className="px-4 py-2 text-xs font-medium text-white bg-[#0B3B66] hover:bg-[#082D4F] rounded-md transition-colors whitespace-nowrap cursor-pointer"
-              >
-                Terapkan Pengganti MT
-              </button>
-            </div>
-          </form>
-        </section>
-
-        {/* Form 2: Penugasan Nomor Polisi (RAE Balikpapan / RAE Berau / Operasional) */}
-        <section
-          aria-label="Proses Penugasan Nomor Polisi RAE Balikpapan dan RAE Berau"
-          className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col"
+          <UserMinus className="w-4 h-4 shrink-0" />
+          <span>Sakit/Izin & AMT</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobileActiveTool('rae')}
+          className={`h-11 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 border whitespace-nowrap transition-colors cursor-pointer ${
+            mobileActiveTool === 'rae'
+              ? 'bg-[#0B3D6B] text-white border-[#0B3D6B]'
+              : 'bg-white text-slate-700 border-slate-200'
+          }`}
         >
-          <div className="mb-4">
-            <h2 className="text-sm font-semibold text-slate-900">
-              2. Penugasan Nomor Polisi (RAE Balikpapan / RAE Berau)
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Tetapkan Nomor Polisi ke penugasan RAE Balikpapan, RAE Berau, Operasional Reguler, atau Maintenance.
-            </p>
-          </div>
-
-          <form onSubmit={handleQuickFleetSubmit} className="flex-1 flex flex-col justify-between gap-3.5">
-            <div className="space-y-3.5">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label
-                  htmlFor="fleet-nopol-select"
-                  className="block text-xs font-medium text-slate-700 mb-1"
-                >
-                  Nomor Polisi (NOPOL)
-                </label>
-                <select
-                  id="fleet-nopol-select"
-                  value={effectiveFleetRowId}
-                  onChange={(e) => setFleetRowId(e.target.value)}
-                  className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0B3B66]/30 focus:border-[#0B3B66]"
-                >
-                  {plan.rows.map((row) => (
-                    <option key={row.id} value={row.id}>
-                      {row.nopol} [{row.jam || 'MAINT'}] ({row.fleetAssignment.replace('_', ' ')})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="fleet-type-select"
-                  className="block text-xs font-medium text-slate-700 mb-1"
-                >
-                  Penugasan Armada
-                </label>
-                <select
-                  id="fleet-type-select"
-                  value={fleetType}
-                  onChange={(e) => {
-                    const next = e.target.value as FleetAssignmentType;
-                    setFleetType(next);
-                    const shift =
-                      fleetJam === '07:30'
-                        ? ShiftCategory.SHIFT_2
-                        : fleetJam === '05:00'
-                          ? ShiftCategory.NO_SHIFT
-                          : ShiftCategory.SHIFT_1;
-                    setFleetKet(defaultKeteranganForAssignment(next, shift));
-                  }}
-                  className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0B3B66]/30 focus:border-[#0B3B66]"
-                >
-                  <option value={FleetAssignmentType.RAE_BALIKPAPAN}>RAE Balikpapan</option>
-                  <option value={FleetAssignmentType.RAE_BERAU}>RAE Berau</option>
-                  <option value={FleetAssignmentType.OPERASIONAL}>Operasional Reguler</option>
-                  <option value={FleetAssignmentType.MAINTENANCE}>MT Maintenance</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label
-                  htmlFor="fleet-jam-select"
-                  className="block text-xs font-medium text-slate-700 mb-1"
-                >
-                  Jam / Shift Berangkat
-                </label>
-                <select
-                  id="fleet-jam-select"
-                  value={fleetJam}
-                  disabled={fleetType === FleetAssignmentType.MAINTENANCE}
-                  onChange={(e) => setFleetJam(e.target.value)}
-                  className="w-full px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-md text-slate-900 disabled:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-[#0B3B66]/30 focus:border-[#0B3B66]"
-                >
-                  <option value="03:30">03:30 (Shift 1)</option>
-                  <option value="07:30">07:30 (Shift 2)</option>
-                  <option value="05:00">05:00 (No Shift)</option>
-                </select>
-              </div>
-
-              <div>
-                <label
-                  htmlFor="fleet-ket-input"
-                  className="block text-xs font-medium text-slate-700 mb-1"
-                >
-                  Keterangan di Output.JPG
-                </label>
-                <input
-                  id="fleet-ket-input"
-                  type="text"
-                  list="ket-presets"
-                  value={fleetKet}
-                  onChange={(e) => setFleetKet(e.target.value)}
-                  placeholder="Mis. MT TURBO LANJUT RAE BPN"
-                  className="w-full px-3 py-2 text-xs bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0B3B66]/30 focus:border-[#0B3B66]"
-                />
-                <datalist id="ket-presets">
-                  {PRESET_KETERANGAN.map((preset) => (
-                    <option key={preset} value={preset} />
-                  ))}
-                </datalist>
-              </div>
-            </div>
-
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-              <div className="text-xs text-slate-600 min-h-[1rem]" role="status">
-                {fleetFeedback}
-              </div>
-              <button
-                type="submit"
-                className="px-4 py-2 text-xs font-medium text-white bg-[#0B3B66] hover:bg-[#082D4F] rounded-md transition-colors whitespace-nowrap cursor-pointer"
-              >
-                Tetapkan Penugasan Armada
-              </button>
-            </div>
-          </form>
-        </section>
+          <MapPin className="w-4 h-4 shrink-0" />
+          <span>Atur Mobil RAE</span>
+        </button>
       </div>
 
-      {/* Main Editable H-1 Schedule Data Grid */}
-      <section
-        aria-label="Tabel Penjadwalan H-1 Interaktif"
-        className="bg-white border border-slate-200 rounded-lg overflow-hidden"
-      >
-        {/* Filter & Search Toolbar */}
-        <div className="p-4 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
-            {filterTabs.map((tab) => {
-              const isActive = activeFilter === tab.key;
-              return (
+      {/* 2 Guided H-1 Processing Tools */}
+      <section className="grid grid-cols-1 lg:grid-cols-2 gap-4 sm:gap-5">
+        {/* TOOL 1: Awak I / II (Sakit & Izin) -> MT Pengganti */}
+        <form
+          onSubmit={handleSubmitAbsence}
+          className={`bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4 ${
+            mobileActiveTool === 'absence' ? 'block' : 'hidden lg:block'
+          }`}
+        >
+          <div className="flex items-start justify-between gap-2 pb-3 border-b border-slate-100">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <UserMinus className="w-4 h-4 text-red-600" />
+                <span>1. Awak I / II (Sakit & Izin) → AMT Pengganti</span>
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Pilih unit, tentukan Awak I atau II, ubah status, lalu pilih AMT Pengganti.
+              </p>
+            </div>
+          </div>
+
+          {/* Step 1: Select Unit */}
+          <div className="space-y-1.5">
+            <label
+              htmlFor="absence-unit-select"
+              className="block text-xs font-semibold text-slate-700"
+            >
+              Pilih Unit / NOPOL
+            </label>
+            <select
+              id="absence-unit-select"
+              value={activeAbsenceRow?.id || ''}
+              onChange={(e) => setSelectedAbsenceRowId(e.target.value)}
+              className="w-full h-11 px-3 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm font-medium text-slate-900 focus:outline-none focus:border-[#0B3D6B]"
+            >
+              {plan.rows.map((r) => (
+                <option key={r.id} value={r.id}>
+                  #{r.no} · {r.nopol} ({r.jam}) — {r.awak1.originalName}
+                  {r.awak2.originalName ? ` / ${r.awak2.originalName}` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Step 2: Awak I / Awak II + Status Segmented Toggles */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1.5">
+              <span className="block text-xs font-semibold text-slate-700">
+                Posisi Awak
+              </span>
+              <div className="grid grid-cols-2 gap-1.5">
                 <button
-                  key={tab.key}
                   type="button"
-                  onClick={() => onFilterChange(tab.key)}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                    isActive
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                  onClick={() => setAbsenceRole('awak1')}
+                  className={`h-11 px-2 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+                    absenceRole === 'awak1'
+                      ? 'bg-[#0B3D6B] text-white border-[#0B3D6B]'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
                   }`}
                 >
-                  {tab.label}
+                  Awak I
                 </button>
-              );
-            })}
+                <button
+                  type="button"
+                  onClick={() => setAbsenceRole('awak2')}
+                  className={`h-11 px-2 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+                    absenceRole === 'awak2'
+                      ? 'bg-[#0B3D6B] text-white border-[#0B3D6B]'
+                      : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  Awak II
+                </button>
+              </div>
+              {activeAbsenceSlot && (
+                <div className="text-[11px] text-slate-600 truncate">
+                  Nama asal:{' '}
+                  <strong className="text-slate-900">
+                    {activeAbsenceSlot.originalName || '(Kosong)'}
+                  </strong>
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <span className="block text-xs font-semibold text-slate-700">
+                Status Kehadiran
+              </span>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    [AttendanceStatus.SAKIT, 'Sakit', 'bg-red-600 border-red-600 text-white'],
+                    [AttendanceStatus.IZIN, 'Izin', 'bg-amber-600 border-amber-600 text-white'],
+                    [AttendanceStatus.HADIR, 'Hadir', 'bg-emerald-700 border-emerald-700 text-white'],
+                  ] as const
+                ).map(([st, label, activeCls]) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setAbsenceStatus(st)}
+                    className={`h-11 px-2 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+                      absenceStatus === st
+                        ? activeCls
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative flex-1 sm:flex-initial">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                aria-label="Cari NOPOL, nama Awak, atau keterangan"
-                placeholder="Cari NOPOL / Awak / Keterangan..."
-                className="w-full sm:w-64 pl-8 pr-3 py-1.5 text-xs bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0B3B66]/30 focus:border-[#0B3B66]"
-              />
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowAddForm((prev) => !prev)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#0B3B66] bg-slate-50 hover:bg-slate-100 border border-slate-300 rounded-md transition-colors whitespace-nowrap cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Tambah Unit</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Optional Add Manual Row Form */}
-        {showAddForm && (
-          <form
-            onSubmit={handleManualAddSubmit}
-            className="p-4 bg-slate-50 border-b border-slate-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end"
-          >
-            <div>
-              <label htmlFor="manual-nopol" className="block text-[11px] font-medium text-slate-600 mb-1">
-                NOPOL *
-              </label>
-              <input
-                id="manual-nopol"
-                type="text"
-                value={manualNopol}
-                onChange={(e) => setManualNopol(e.target.value)}
-                placeholder="B9650SFV"
-                className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
-              />
-            </div>
-            <div>
-              <label htmlFor="manual-jam" className="block text-[11px] font-medium text-slate-600 mb-1">
-                Jam
+          {/* Step 3: Replacement Picker (when Sakit or Izin) */}
+          {absenceStatus !== AttendanceStatus.HADIR && (
+            <div className="space-y-2.5 p-3.5 rounded-xl bg-slate-50 border border-slate-200/80">
+              <label
+                htmlFor="replacement-select"
+                className="block text-xs font-semibold text-slate-800"
+              >
+                Nama AMT Pengganti ({replacementCandidates.length} kandidat dari roster)
               </label>
               <select
-                id="manual-jam"
-                value={manualJam}
-                onChange={(e) => setManualJam(e.target.value)}
-                className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md"
+                id="replacement-select"
+                value={replacementChoice}
+                onChange={(e) => setReplacementChoice(e.target.value)}
+                className="w-full h-11 px-3 rounded-lg border border-slate-300 bg-white text-xs sm:text-sm text-slate-900 focus:outline-none focus:border-[#0B3D6B]"
+              >
+                <option value="">-- Pilih AMT Pengganti (Standby / Cadangan) --</option>
+                {replacementCandidates.map((cand) => (
+                  <option key={`${cand.name}-${cand.nipp}`} value={cand.name}>
+                    {cand.name}
+                    {cand.nipp ? ` [${cand.nipp}]` : ''} · {cand.sourceStatus}
+                    {cand.alreadyAssignedCount > 0
+                      ? ` (Terpakai ${cand.alreadyAssignedCount}x)`
+                      : ''}
+                  </option>
+                ))}
+              </select>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <input
+                  type="text"
+                  aria-label="Atau ketik nama AMT pengganti manual"
+                  value={customReplacement}
+                  onChange={(e) => setCustomReplacement(e.target.value)}
+                  placeholder="Atau ketik nama AMT pengganti manual..."
+                  className="h-10 px-3 rounded-lg border border-slate-300 bg-white text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#0B3D6B]"
+                />
+                <input
+                  type="text"
+                  aria-label="Catatan sakit atau izin"
+                  value={absenceNote}
+                  onChange={(e) => setAbsenceNote(e.target.value)}
+                  placeholder="Catatan singkat (opsional)"
+                  className="h-10 px-3 rounded-lg border border-slate-300 bg-white text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#0B3D6B]"
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
+            {absenceSavedFlash ? (
+              <span className="text-xs font-semibold text-emerald-700 flex items-center gap-1.5">
+                <Check className="w-4 h-4 shrink-0" />
+                <span className="truncate">{absenceSavedFlash}</span>
+              </span>
+            ) : (
+              <span className="text-[11px] text-slate-400">
+                Otomatis memperbarui Dashboard & Output.JPG
+              </span>
+            )}
+            <button
+              type="submit"
+              className="h-11 px-5 rounded-xl bg-[#0B3D6B] hover:bg-[#092F54] text-white text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+            >
+              Simpan Pengganti
+            </button>
+          </div>
+        </form>
+
+        {/* TOOL 2: Nomor Polisi (RAE Balikpapan / RAE Berau) */}
+        <form
+          onSubmit={handleSubmitFleet}
+          className={`bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4 ${
+            mobileActiveTool === 'rae' ? 'block' : 'hidden lg:block'
+          }`}
+        >
+          <div className="flex items-start justify-between gap-2 pb-3 border-b border-slate-100">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <MapPin className="w-4 h-4 text-[#0B3D6B]" />
+                <span>2. Nomor Polisi (RAE Balikpapan / RAE Berau)</span>
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Tetapkan NOPOL untuk penugasan RAE Balikpapan, RAE Berau, Operasional, atau Maintenance.
+              </p>
+            </div>
+          </div>
+
+          {/* Step 1: Select NOPOL */}
+          <div className="space-y-1.5">
+            <label
+              htmlFor="fleet-unit-select"
+              className="block text-xs font-semibold text-slate-700"
+            >
+              Pilih Nomor Polisi
+            </label>
+            <select
+              id="fleet-unit-select"
+              value={activeFleetRow?.id || ''}
+              onChange={(e) => {
+                setSelectedFleetRowId(e.target.value);
+                const found = plan.rows.find((r) => r.id === e.target.value);
+                if (found) {
+                  setFleetJam(found.jam);
+                }
+              }}
+              className="w-full h-11 px-3 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm font-medium text-slate-900 focus:outline-none focus:border-[#0B3D6B]"
+            >
+              {plan.rows.map((r) => (
+                <option key={r.id} value={r.id}>
+                  #{r.no} · {r.nopol} ({r.jam}) — {r.keterangan || getFleetLabel(r.fleetAssignment)}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Step 2: Fleet Assignment 2x2 Tactile Buttons */}
+          <div className="space-y-1.5">
+            <span className="block text-xs font-semibold text-slate-700">
+              Jenis Penugasan Armada
+            </span>
+            <div className="grid grid-cols-2 gap-2">
+              {ASSIGNMENT_OPTIONS.map((opt) => {
+                const isSelected = fleetType === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => handleSelectFleetType(opt.value)}
+                    className={`h-11 px-3 rounded-xl border text-xs font-bold transition-colors cursor-pointer ${
+                      isSelected
+                        ? opt.value === FleetAssignmentType.RAE_BERAU
+                          ? 'bg-orange-600 text-white border-orange-600'
+                          : opt.value === FleetAssignmentType.MAINTENANCE
+                            ? 'bg-slate-800 text-white border-slate-800'
+                            : 'bg-[#0B3D6B] text-white border-[#0B3D6B]'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Step 3: Jam & Keterangan Output.JPG */}
+          <div className="grid grid-cols-3 gap-2.5">
+            <div className="space-y-1">
+              <label
+                htmlFor="fleet-jam-select"
+                className="block text-xs font-semibold text-slate-700"
+              >
+                Jam Shift
+              </label>
+              <select
+                id="fleet-jam-select"
+                value={fleetJam}
+                onChange={(e) => setFleetJam(e.target.value)}
+                className="w-full h-11 px-2.5 rounded-xl border border-slate-300 bg-white font-mono text-xs font-bold text-slate-900 focus:outline-none focus:border-[#0B3D6B]"
+              >
+                <option value="03:30">03:30</option>
+                <option value="05:00">05:00</option>
+                <option value="07:30">07:30</option>
+                <option value="00:00">00:00</option>
+              </select>
+            </div>
+            <div className="col-span-2 space-y-1">
+              <label
+                htmlFor="fleet-ket-input"
+                className="block text-xs font-semibold text-slate-700"
+              >
+                Label Keterangan di Output.JPG
+              </label>
+              <input
+                id="fleet-ket-input"
+                type="text"
+                value={fleetKeterangan}
+                onChange={(e) => setFleetKeterangan(e.target.value)}
+                placeholder="Mis. SHIFT 1 / MT PRIORITAS"
+                className="w-full h-11 px-3 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm font-semibold text-slate-900 uppercase focus:outline-none focus:border-[#0B3D6B]"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {QUICK_KETERANGAN_CHOICES.map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => {
+                  setFleetKeterangan(preset);
+                  if (preset === 'SHIFT 1') setFleetJam('03:30');
+                  else if (preset === 'SHIFT 2') setFleetJam('07:30');
+                  else if (!fleetJam || fleetJam === '00:00') setFleetJam('03:30');
+                }}
+                className={`h-8 px-2.5 rounded-lg border text-[11px] font-bold transition-colors cursor-pointer ${
+                  fleetKeterangan.trim().toUpperCase() === preset
+                    ? 'bg-red-50 border-red-300 text-red-700'
+                    : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                {preset}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
+            {fleetSavedFlash ? (
+              <span className="text-xs font-semibold text-emerald-700 flex items-center gap-1.5">
+                <Check className="w-4 h-4 shrink-0" />
+                <span className="truncate">{fleetSavedFlash}</span>
+              </span>
+            ) : (
+              <span className="text-[11px] text-slate-400">
+                Terhitung otomatis di KPI RAE & Operasional
+              </span>
+            )}
+            <button
+              type="submit"
+              className="h-11 px-5 rounded-xl bg-[#0B3D6B] hover:bg-[#092F54] text-white text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+            >
+              Terapkan Penugasan
+            </button>
+          </div>
+        </form>
+      </section>
+
+      {/* Schedule List Section */}
+      <section className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        {/* Toolbar: Filters + Search + Add Unit */}
+        <div className="p-4 sm:px-5 border-b border-slate-200 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                Daftar Jadwal H-1 ({formatIndonesianDateShort(plan.targetDate)})
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5 tabular-nums">
+                Menampilkan {filteredRows.length} dari {plan.rows.length} baris jadwal
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1 sm:w-64">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="search"
+                  aria-label="Cari NOPOL atau nama awak"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Cari NOPOL atau nama AMT..."
+                  className="w-full h-10 pl-9 pr-3 rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-[#0B3D6B]"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAddRow((v) => !v)}
+                className="h-10 px-3 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-800 flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Tambah Unit</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Filter Tabs */}
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            {(
+              [
+                ['ALL', `Semua (${filterCounts.ALL})`],
+                ['ABSENCE', `Sakit/Izin (${filterCounts.ABSENCE})`],
+                ['RAE_BALIKPAPAN', `RAE BPN (${filterCounts.RAE_BALIKPAPAN})`],
+                ['RAE_BERAU', `RAE Berau (${filterCounts.RAE_BERAU})`],
+                ['OPERASIONAL', `Operasional (${filterCounts.OPERASIONAL})`],
+              ] as [ScheduleFilterKey, string][]
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => onFilterChange(key)}
+                className={`h-9 px-3 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  activeFilter === key
+                    ? 'bg-[#0B3D6B] text-white'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {/* Expandable Add Manual Unit Form */}
+          {showAddRow && (
+            <form
+              onSubmit={handleSubmitAddRow}
+              className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5"
+            >
+              <input
+                type="text"
+                required
+                aria-label="NOPOL unit baru"
+                value={newNopol}
+                onChange={(e) => setNewNopol(e.target.value)}
+                placeholder="NOPOL (mis. B9729SFV)"
+                className="h-10 px-3 rounded-lg border border-slate-300 bg-white font-mono text-xs uppercase"
+              />
+              <select
+                aria-label="Jam unit baru"
+                value={newJam}
+                onChange={(e) => setNewJam(e.target.value)}
+                className="h-10 px-2.5 rounded-lg border border-slate-300 bg-white font-mono text-xs"
               >
                 <option value="03:30">03:30</option>
                 <option value="05:00">05:00</option>
                 <option value="07:30">07:30</option>
               </select>
-            </div>
-            <div>
-              <label htmlFor="manual-awak1" className="block text-[11px] font-medium text-slate-600 mb-1">
-                Nama Awak I
-              </label>
               <input
-                id="manual-awak1"
                 type="text"
-                value={manualAwak1}
-                onChange={(e) => setManualAwak1(e.target.value)}
+                required
+                aria-label="Nama Awak I baru"
+                value={newAwak1}
+                onChange={(e) => setNewAwak1(e.target.value)}
                 placeholder="Nama Awak I"
-                className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                className="h-10 px-3 rounded-lg border border-slate-300 bg-white text-xs uppercase"
               />
-            </div>
-            <div>
-              <label htmlFor="manual-awak2" className="block text-[11px] font-medium text-slate-600 mb-1">
-                Nama Awak II
-              </label>
               <input
-                id="manual-awak2"
                 type="text"
-                value={manualAwak2}
-                onChange={(e) => setManualAwak2(e.target.value)}
-                placeholder="Nama Awak II"
-                className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
+                aria-label="Nama Awak II baru"
+                value={newAwak2}
+                onChange={(e) => setNewAwak2(e.target.value)}
+                placeholder="Nama Awak II (opsional)"
+                className="h-10 px-3 rounded-lg border border-slate-300 bg-white text-xs uppercase"
               />
-            </div>
-            <div>
-              <label htmlFor="manual-fleet" className="block text-[11px] font-medium text-slate-600 mb-1">
-                Armada &amp; Ket.
-              </label>
-              <div className="flex gap-1.5">
-                <select
-                  id="manual-fleet"
-                  value={manualFleet}
-                  onChange={(e) => {
-                    const next = e.target.value as FleetAssignmentType;
-                    setManualFleet(next);
-                    setManualKet(defaultKeteranganForAssignment(next, ShiftCategory.SHIFT_1));
-                  }}
-                  className="w-1/2 px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
-                >
-                  <option value={FleetAssignmentType.OPERASIONAL}>Operasional</option>
-                  <option value={FleetAssignmentType.RAE_BALIKPAPAN}>RAE BPN</option>
-                  <option value={FleetAssignmentType.RAE_BERAU}>RAE Berau</option>
-                  <option value={FleetAssignmentType.MAINTENANCE}>Maint</option>
-                </select>
-                <input
-                  type="text"
-                  aria-label="Keterangan unit baru"
-                  value={manualKet}
-                  onChange={(e) => setManualKet(e.target.value)}
-                  className="w-1/2 px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-md"
-                />
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
+              <select
+                aria-label="Armada unit baru"
+                value={newFleetType}
+                onChange={(e) => {
+                  const val = e.target.value as FleetAssignmentType;
+                  setNewFleetType(val);
+                  const meta = ASSIGNMENT_OPTIONS.find((m) => m.value === val);
+                  if (meta) setNewKeterangan(meta.defaultKeterangan);
+                }}
+                className="h-10 px-2.5 rounded-lg border border-slate-300 bg-white text-xs"
+              >
+                {ASSIGNMENT_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
               <button
                 type="submit"
-                className="flex-1 px-3 py-1.5 text-xs font-medium text-white bg-[#0B3B66] hover:bg-[#082D4F] rounded-md cursor-pointer"
+                className="h-10 px-4 rounded-lg bg-[#0B3D6B] hover:bg-[#092F54] text-white text-xs font-semibold cursor-pointer"
               >
-                Simpan
+                Simpan Baris
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowAddForm(false);
-                  setManualError('');
-                }}
-                className="px-2.5 py-1.5 text-xs text-slate-600 hover:text-slate-900 cursor-pointer"
-              >
-                Batal
-              </button>
-            </div>
-            {manualError && (
-              <div className="col-span-full text-xs text-red-700 font-medium">{manualError}</div>
-            )}
-          </form>
-        )}
+            </form>
+          )}
+        </div>
 
-        {/* Data Table */}
         {filteredRows.length === 0 ? (
-          <div className="p-10 text-center space-y-2">
-            <div className="text-sm font-medium text-slate-900">
-              Tidak ada baris jadwal yang cocok
-            </div>
-            <p className="text-xs text-slate-500">
-              Coba ubah filter kategori atau kata kunci pencarian.
-            </p>
-            <button
-              type="button"
-              onClick={() => {
-                setSearchQuery('');
-                onFilterChange('ALL');
-              }}
-              className="mt-2 px-3 py-1.5 text-xs font-medium text-[#0B3B66] border border-slate-300 rounded-md hover:bg-slate-50 cursor-pointer"
-            >
-              Tampilkan Semua Unit
-            </button>
+          <div className="p-8 text-center text-xs text-slate-500">
+            Tidak ada unit jadwal yang cocok dengan filter aktif.
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse min-w-[1040px]">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
-                  <th className="py-2.5 px-3 w-10 text-center">No</th>
-                  <th className="py-2.5 px-2 w-24">Jam</th>
-                  <th className="py-2.5 px-3 w-36">NOPOL &amp; Armada</th>
-                  <th className="py-2.5 px-3">Awak I (Status &amp; MT Pengganti)</th>
-                  <th className="py-2.5 px-3">Awak II (Status &amp; MT Pengganti)</th>
-                  <th className="py-2.5 px-3 w-52">Keterangan (Output.JPG)</th>
-                  <th className="py-2.5 px-2 w-10 text-center">Aksi</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-xs">
-                {filteredRows.map((row) => {
-                  const isMaintenance = row.fleetAssignment === FleetAssignmentType.MAINTENANCE;
-                  return (
-                    <tr
-                      key={row.id}
-                      className={isMaintenance ? 'bg-slate-50/90' : 'hover:bg-slate-50/60'}
-                    >
-                      <td className="py-2.5 px-3 text-center font-mono tabular-nums text-slate-500">
+          <>
+            {/* Desktop Clean Data Table */}
+            <div className="hidden lg:block overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50 text-slate-500 uppercase tracking-wider text-[11px] border-b border-slate-200">
+                    <th className="py-2.5 px-3 font-semibold w-10">No</th>
+                    <th className="py-2.5 px-3 font-semibold w-16">Jam</th>
+                    <th className="py-2.5 px-3 font-semibold w-28">NOPOL</th>
+                    <th className="py-2.5 px-3 font-semibold">Awak I</th>
+                    <th className="py-2.5 px-3 font-semibold">Awak II</th>
+                    <th className="py-2.5 px-3 font-semibold w-40">Armada</th>
+                    <th className="py-2.5 px-3 font-semibold w-52">Keterangan</th>
+                    <th className="py-2.5 px-3 font-semibold w-12 text-right">Hapus</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredRows.map((row) => (
+                    <tr key={row.id} className="hover:bg-slate-50/80 align-top">
+                      <td className="py-3 px-3 font-mono text-slate-400 tabular-nums">
                         {row.no}
                       </td>
-
-                      {/* JAM */}
-                      <td className="py-2.5 px-2">
+                      <td className="py-3 px-3 font-mono font-bold text-slate-800 tabular-nums">
+                        {row.jam}
+                      </td>
+                      <td className="py-3 px-3 font-mono font-bold text-[#0B3D6B] whitespace-nowrap">
+                        {row.nopol}
+                      </td>
+                      {/* Awak I Cell */}
+                      <td className="py-3 px-3">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div
+                              className={`font-semibold ${
+                                row.awak1.status !== AttendanceStatus.HADIR
+                                  ? 'line-through text-slate-400'
+                                  : 'text-slate-900'
+                              }`}
+                            >
+                              {row.awak1.originalName}
+                            </div>
+                            {row.awak1.status !== AttendanceStatus.HADIR && (
+                              <div className="mt-0.5 text-[11px]">
+                                <span
+                                  className={`font-bold ${
+                                    row.awak1.status === AttendanceStatus.SAKIT
+                                      ? 'text-red-700'
+                                      : 'text-amber-700'
+                                  }`}
+                                >
+                                  {row.awak1.status}
+                                </span>
+                                {' → '}
+                                <span
+                                  className={
+                                    row.awak1.replacementName
+                                      ? 'font-bold text-emerald-700'
+                                      : 'font-bold text-red-600'
+                                  }
+                                >
+                                  {row.awak1.replacementName || 'Belum ada pengganti'}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handlePickRowForAbsence(row, 'awak1')}
+                            className="text-[11px] font-semibold text-[#0B3D6B] hover:underline shrink-0 cursor-pointer"
+                          >
+                            Ubah
+                          </button>
+                        </div>
+                      </td>
+                      {/* Awak II Cell */}
+                      <td className="py-3 px-3">
+                        {row.awak2.originalName ? (
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div
+                                className={`font-semibold ${
+                                  row.awak2.status !== AttendanceStatus.HADIR
+                                    ? 'line-through text-slate-400'
+                                    : 'text-slate-900'
+                                }`}
+                              >
+                                {row.awak2.originalName}
+                              </div>
+                              {row.awak2.status !== AttendanceStatus.HADIR && (
+                                <div className="mt-0.5 text-[11px]">
+                                  <span
+                                    className={`font-bold ${
+                                      row.awak2.status === AttendanceStatus.SAKIT
+                                        ? 'text-red-700'
+                                        : 'text-amber-700'
+                                    }`}
+                                  >
+                                    {row.awak2.status}
+                                  </span>
+                                  {' → '}
+                                  <span
+                                    className={
+                                      row.awak2.replacementName
+                                        ? 'font-bold text-emerald-700'
+                                        : 'font-bold text-red-600'
+                                    }
+                                  >
+                                    {row.awak2.replacementName || 'Belum ada pengganti'}
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handlePickRowForAbsence(row, 'awak2')}
+                              className="text-[11px] font-semibold text-[#0B3D6B] hover:underline shrink-0 cursor-pointer"
+                            >
+                              Ubah
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-slate-300">—</span>
+                        )}
+                      </td>
+                      {/* Armada Inline Select */}
+                      <td className="py-2.5 px-3">
                         <select
-                          aria-label={`Jam berangkat ${row.nopol}`}
-                          value={row.jam}
-                          disabled={isMaintenance}
-                          onChange={(e) =>
-                            onApplyFleet(row.id, row.fleetAssignment, e.target.value, row.keterangan)
-                          }
-                          className="w-full px-2 py-1 text-xs font-mono bg-white border border-slate-200 rounded text-slate-800 disabled:bg-slate-100 disabled:text-slate-400"
+                          aria-label={`Armada untuk ${row.nopol}`}
+                          value={row.fleetAssignment}
+                          onChange={(e) => {
+                            const val = e.target.value as FleetAssignmentType;
+                            const meta = ASSIGNMENT_OPTIONS.find((m) => m.value === val);
+                            onApplyFleet(
+                              row.id,
+                              val,
+                              val === FleetAssignmentType.OPERASIONAL ? row.jam : meta?.defaultJam,
+                              val === FleetAssignmentType.OPERASIONAL
+                                ? row.jam === '07:30'
+                                  ? 'SHIFT 2'
+                                  : row.jam === '05:00'
+                                    ? ''
+                                    : 'SHIFT 1'
+                                : meta?.defaultKeterangan,
+                            );
+                          }}
+                          className={`w-full h-8 px-2 rounded-md border text-xs font-semibold cursor-pointer focus:outline-none ${
+                            row.fleetAssignment === FleetAssignmentType.RAE_BALIKPAPAN
+                              ? 'border-sky-300 bg-sky-50 text-[#0B3D6B]'
+                              : row.fleetAssignment === FleetAssignmentType.RAE_BERAU
+                                ? 'border-orange-300 bg-orange-50 text-orange-800'
+                                : row.fleetAssignment === FleetAssignmentType.MAINTENANCE
+                                  ? 'border-slate-300 bg-slate-100 text-slate-600'
+                                  : 'border-slate-200 bg-white text-slate-800'
+                          }`}
                         >
-                          {JAM_OPTIONS.map((j) => (
-                            <option key={j || 'none'} value={j}>
-                              {j || '-'}
+                          {ASSIGNMENT_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
                             </option>
                           ))}
                         </select>
                       </td>
-
-                      {/* NOPOL & Fleet Assignment */}
-                      <td className="py-2.5 px-3 space-y-1">
-                        <div className="font-mono font-bold text-slate-900">{row.nopol}</div>
+                      <td className="py-2.5 px-3">
                         <select
-                          aria-label={`Penugasan armada ${row.nopol}`}
-                          value={row.fleetAssignment}
-                          onChange={(e) => {
-                            const nextFleet = e.target.value as FleetAssignmentType;
-                            onApplyFleet(row.id, nextFleet);
-                          }}
-                          className="w-full px-1.5 py-1 text-[11px] bg-white border border-slate-200 rounded text-slate-700"
+                          aria-label={`Keterangan untuk ${row.nopol} baris ${row.no}`}
+                          value={row.keterangan}
+                          onChange={(e) => handleRowKeteranganChange(row, e.target.value)}
+                          className="w-full h-8 px-2 rounded-md border border-slate-200 bg-white hover:border-slate-300 text-[11px] font-bold text-red-700 cursor-pointer focus:outline-none focus:border-[#0B3D6B]"
                         >
-                          <option value={FleetAssignmentType.OPERASIONAL}>Operasional</option>
-                          <option value={FleetAssignmentType.RAE_BALIKPAPAN}>RAE Balikpapan</option>
-                          <option value={FleetAssignmentType.RAE_BERAU}>RAE Berau</option>
-                          <option value={FleetAssignmentType.MAINTENANCE}>Maintenance</option>
+                          {!KETERANGAN_OPTIONS.some((opt) => opt.value === row.keterangan) &&
+                            row.keterangan && (
+                              <option value={row.keterangan}>{row.keterangan}</option>
+                            )}
+                          {KETERANGAN_OPTIONS.map((opt) => (
+                            <option key={opt.value || 'empty'} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
                         </select>
                       </td>
-
-                      {/* AWAK I */}
-                      <td className="py-2.5 px-3">
-                        {isMaintenance ? (
-                          <span className="text-slate-400 italic">Unit maintenance</span>
-                        ) : (
-                          <div className="space-y-1.5">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-medium text-slate-900 truncate">
-                                {row.awak1.originalName || '-'}
-                              </span>
-                              <select
-                                aria-label={`Status Awak I ${row.nopol}`}
-                                value={row.awak1.status}
-                                onChange={(e) =>
-                                  onApplyAbsence(
-                                    row.id,
-                                    'awak1',
-                                    e.target.value as AttendanceStatus,
-                                    row.awak1.replacementName,
-                                    row.awak1.note,
-                                  )
-                                }
-                                className={`px-2 py-0.5 text-[11px] font-medium border rounded shrink-0 ${
-                                  row.awak1.status === AttendanceStatus.SAKIT
-                                    ? 'bg-red-50 text-red-800 border-red-200'
-                                    : row.awak1.status === AttendanceStatus.IZIN
-                                      ? 'bg-amber-50 text-amber-800 border-amber-200'
-                                      : 'bg-white text-slate-700 border-slate-200'
-                                }`}
-                              >
-                                <option value={AttendanceStatus.HADIR}>Hadir</option>
-                                <option value={AttendanceStatus.SAKIT}>Sakit</option>
-                                <option value={AttendanceStatus.IZIN}>Izin</option>
-                              </select>
-                            </div>
-                            {row.awak1.status !== AttendanceStatus.HADIR && (
-                              <div className="flex items-center gap-1.5">
-                                <span className="text-[11px] text-slate-500 shrink-0">Pengganti:</span>
-                                <select
-                                  aria-label={`MT Pengganti Awak I ${row.nopol}`}
-                                  value={row.awak1.replacementName}
-                                  onChange={(e) =>
-                                    onApplyAbsence(
-                                      row.id,
-                                      'awak1',
-                                      row.awak1.status,
-                                      e.target.value,
-                                      row.awak1.note,
-                                    )
-                                  }
-                                  className="w-full px-2 py-1 text-[11px] font-medium bg-emerald-50/70 border border-emerald-300 rounded text-emerald-950"
-                                >
-                                  <option value="">-- Pilih MT Pengganti --</option>
-                                  {row.awak1.replacementName &&
-                                    !candidatesAwak1.some(
-                                      (c) => c.name === row.awak1.replacementName,
-                                    ) && (
-                                      <option value={row.awak1.replacementName}>
-                                        {row.awak1.replacementName} (Manual)
-                                      </option>
-                                    )}
-                                  {candidatesAwak1.map((c) => (
-                                    <option key={`${c.name}-a1`} value={c.name}>
-                                      {c.name} ({c.sourceStatus})
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </td>
-
-                      {/* AWAK II */}
-                      <td className="py-2.5 px-3">
-                        {isMaintenance ? (
-                          <span className="text-slate-400 italic">-</span>
-                        ) : (
-                          <div className="space-y-1.5">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-medium text-slate-900 truncate">
-                                {row.awak2.originalName || '-'}
-                              </span>
-                              <select
-                                aria-label={`Status Awak II ${row.nopol}`}
-                                value={row.awak2.status}
-                                onChange={(e) =>
-                                  onApplyAbsence(
-                                    row.id,
-                                    'awak2',
-                                    e.target.value as AttendanceStatus,
-                                    row.awak2.replacementName,
-                                    row.awak2.note,
-                                  )
-                                }
-                                className={`px-2 py-0.5 text-[11px] font-medium border rounded shrink-0 ${
-                                  row.awak2.status === AttendanceStatus.SAKIT
-                                    ? 'bg-red-50 text-red-800 border-red-200'
-                                    : row.awak2.status === AttendanceStatus.IZIN
-                                      ? 'bg-amber-50 text-amber-800 border-amber-200'
-                                      : 'bg-white text-slate-700 border-slate-200'
-                                }`}
-                              >
-                                <option value={AttendanceStatus.HADIR}>Hadir</option>
-                                <option value={AttendanceStatus.SAKIT}>Sakit</option>
-                                <option value={AttendanceStatus.IZIN}>Izin</option>
-                              </select>
-                            </div>
-                            {row.awak2.status !== AttendanceStatus.HADIR && (
-                              <div className="flex items-center gap-1.5">
-                                <span className="text-[11px] text-slate-500 shrink-0">Pengganti:</span>
-                                <select
-                                  aria-label={`MT Pengganti Awak II ${row.nopol}`}
-                                  value={row.awak2.replacementName}
-                                  onChange={(e) =>
-                                    onApplyAbsence(
-                                      row.id,
-                                      'awak2',
-                                      row.awak2.status,
-                                      e.target.value,
-                                      row.awak2.note,
-                                    )
-                                  }
-                                  className="w-full px-2 py-1 text-[11px] font-medium bg-emerald-50/70 border border-emerald-300 rounded text-emerald-950"
-                                >
-                                  <option value="">-- Pilih MT Pengganti --</option>
-                                  {row.awak2.replacementName &&
-                                    !candidatesAwak2.some(
-                                      (c) => c.name === row.awak2.replacementName,
-                                    ) && (
-                                      <option value={row.awak2.replacementName}>
-                                        {row.awak2.replacementName} (Manual)
-                                      </option>
-                                    )}
-                                  {candidatesAwak2.map((c) => (
-                                    <option key={`${c.name}-a2`} value={c.name}>
-                                      {c.name} ({c.sourceStatus})
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </td>
-
-                      {/* KETERANGAN */}
-                      <td className="py-2.5 px-3">
-                        <input
-                          type="text"
-                          list="ket-presets"
-                          aria-label={`Keterangan ${row.nopol}`}
-                          value={row.keterangan}
-                          onChange={(e) =>
-                            onApplyFleet(row.id, row.fleetAssignment, row.jam, e.target.value)
-                          }
-                          className="w-full px-2 py-1 text-xs font-semibold text-red-700 bg-white border border-slate-200 rounded focus:outline-none focus:ring-1 focus:ring-[#0B3B66]"
-                        />
-                      </td>
-
-                      {/* REMOVE */}
-                      <td className="py-2.5 px-2 text-center">
+                      <td className="py-2.5 px-3 text-right">
                         <button
                           type="button"
                           onClick={() => onRemoveRow(row.id)}
-                          aria-label={`Hapus baris ${row.nopol}`}
-                          className="p-1.5 text-slate-400 hover:text-red-700 rounded transition-colors cursor-pointer"
+                          aria-label={`Hapus jadwal ${row.nopol}`}
+                          className="p-1.5 rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50 cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </td>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Mobile Touch-Friendly Unit Cards (Zero Horizontal Overflow) */}
+            <div className="lg:hidden divide-y divide-slate-200">
+              {filteredRows.map((row) => (
+                <div key={row.id} className="p-4 space-y-3">
+                  {/* Card Header */}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-mono text-xs text-slate-400 tabular-nums">
+                        #{row.no}
+                      </span>
+                      <span className="font-mono text-sm font-bold text-[#0B3D6B]">
+                        {row.nopol}
+                      </span>
+                      <span className="font-mono text-xs font-semibold text-slate-600 tabular-nums">
+                        · {row.jam}
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-bold text-red-700 truncate">
+                      {row.keterangan || getFleetLabel(row.fleetAssignment)}
+                    </span>
+                  </div>
+
+                  {/* Awak I Row */}
+                  <div className="flex items-center justify-between gap-2 py-2 border-t border-slate-100">
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-semibold text-slate-500">Awak I</div>
+                      <div
+                        className={`text-xs font-semibold truncate ${
+                          row.awak1.status !== AttendanceStatus.HADIR
+                            ? 'line-through text-slate-400'
+                            : 'text-slate-900'
+                        }`}
+                      >
+                        {row.awak1.originalName}
+                      </div>
+                      {row.awak1.status !== AttendanceStatus.HADIR && (
+                        <div className="text-[11px] mt-0.5">
+                          <span
+                            className={`font-bold ${
+                              row.awak1.status === AttendanceStatus.SAKIT
+                                ? 'text-red-700'
+                                : 'text-amber-700'
+                            }`}
+                          >
+                            {row.awak1.status}
+                          </span>
+                          {' → '}
+                          <span
+                            className={
+                              row.awak1.replacementName
+                                ? 'font-bold text-emerald-700'
+                                : 'font-bold text-red-600'
+                            }
+                          >
+                            {row.awak1.replacementName || 'Belum diganti'}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handlePickRowForAbsence(row, 'awak1')}
+                      className="h-9 px-3 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-[#0B3D6B] shrink-0 cursor-pointer"
+                    >
+                      Sakit/Izin
+                    </button>
+                  </div>
+
+                  {/* Awak II Row */}
+                  {row.awak2.originalName && (
+                    <div className="flex items-center justify-between gap-2 py-2 border-t border-slate-100">
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-semibold text-slate-500">Awak II</div>
+                        <div
+                          className={`text-xs font-semibold truncate ${
+                            row.awak2.status !== AttendanceStatus.HADIR
+                              ? 'line-through text-slate-400'
+                              : 'text-slate-900'
+                          }`}
+                        >
+                          {row.awak2.originalName}
+                        </div>
+                        {row.awak2.status !== AttendanceStatus.HADIR && (
+                          <div className="text-[11px] mt-0.5">
+                            <span
+                              className={`font-bold ${
+                                row.awak2.status === AttendanceStatus.SAKIT
+                                  ? 'text-red-700'
+                                  : 'text-amber-700'
+                              }`}
+                            >
+                              {row.awak2.status}
+                            </span>
+                            {' → '}
+                            <span
+                              className={
+                                row.awak2.replacementName
+                                  ? 'font-bold text-emerald-700'
+                                  : 'font-bold text-red-600'
+                              }
+                            >
+                              {row.awak2.replacementName || 'Belum diganti'}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handlePickRowForAbsence(row, 'awak2')}
+                        className="h-9 px-3 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-semibold text-[#0B3D6B] shrink-0 cursor-pointer"
+                      >
+                        Sakit/Izin
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Mobile Card Footer: Armada + Keterangan Selectors + Delete */}
+                  <div className="space-y-2 pt-2 border-t border-slate-100">
+                    <div className="grid grid-cols-2 gap-2">
+                      <select
+                        aria-label={`Pilih penugasan armada untuk ${row.nopol}`}
+                        value={row.fleetAssignment}
+                        onChange={(e) => {
+                          const val = e.target.value as FleetAssignmentType;
+                          const meta = ASSIGNMENT_OPTIONS.find((m) => m.value === val);
+                          onApplyFleet(
+                            row.id,
+                            val,
+                            val === FleetAssignmentType.OPERASIONAL ? row.jam : meta?.defaultJam,
+                            val === FleetAssignmentType.OPERASIONAL
+                              ? row.jam === '07:30'
+                                ? 'SHIFT 2'
+                                : row.jam === '05:00'
+                                  ? ''
+                                  : 'SHIFT 1'
+                              : meta?.defaultKeterangan,
+                          );
+                        }}
+                        className="h-10 px-2.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-800"
+                      >
+                        {ASSIGNMENT_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+
+                      <select
+                        aria-label={`Pilih keterangan untuk ${row.nopol} baris ${row.no}`}
+                        value={row.keterangan}
+                        onChange={(e) => handleRowKeteranganChange(row, e.target.value)}
+                        className="h-10 px-2.5 rounded-lg border border-slate-200 bg-white text-xs font-bold text-red-700"
+                      >
+                        {!KETERANGAN_OPTIONS.some((opt) => opt.value === row.keterangan) &&
+                          row.keterangan && (
+                            <option value={row.keterangan}>{row.keterangan}</option>
+                          )}
+                        {KETERANGAN_OPTIONS.map((opt) => (
+                          <option key={opt.value || 'empty'} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => onRemoveRow(row.id)}
+                        aria-label={`Hapus jadwal ${row.nopol}`}
+                        className="h-9 px-3 rounded-lg border border-slate-200 text-slate-500 hover:text-red-600 hover:bg-red-50 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Hapus Baris</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </>
         )}
       </section>
     </div>
