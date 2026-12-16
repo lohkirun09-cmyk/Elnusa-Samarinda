@@ -463,7 +463,7 @@ export function parseRosterCsv(
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n')
     .split('\n')
-    .filter((line) => line.replace(/,/g, '').trim().length > 0);
+    .filter((line) => line.replace(/[,"]/g, '').trim().length > 0);
 
   if (lines.length === 0) {
     return {

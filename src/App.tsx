@@ -26,6 +26,7 @@ import {
   parseRosterCsv,
   removeScheduleRow,
 } from './utils/scheduleEngine';
+import { fetchGoogleSheetCsvFromBrowser } from './utils/spreadsheetImport';
 import {
   AttendanceStatus,
   DailySchedulePlan,
@@ -269,28 +270,19 @@ export default function App() {
     setSheetSyncing(true);
     setStatusBanner(null);
     try {
-      const response = await fetch('/api/import-sheet', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: savedSheetUrl }),
-      });
-      const data = (await response.json().catch(() => ({}))) as {
-        csvText?: string;
-        error?: string;
-        gid?: string | null;
-      };
-      if (!response.ok || !data.csvText) {
+      const outcome = await fetchGoogleSheetCsvFromBrowser(savedSheetUrl);
+      if (!outcome.ok) {
         setStatusBanner({
           type: 'error',
-          message: data.error || 'Gagal menyinkronkan ulang Google Spreadsheet.',
+          message: outcome.error,
         });
         return;
       }
 
-      const label = data.gid
-        ? `Google Spreadsheet (Sheet #${data.gid})`
+      const label = outcome.gid
+        ? `Google Spreadsheet (Sheet #${outcome.gid})`
         : 'Google Spreadsheet Roster';
-      const parsed = parseRosterCsv(data.csvText, {
+      const parsed = parseRosterCsv(outcome.csvText, {
         sourceUrl: savedSheetUrl,
         sourceLabel: label,
       });
@@ -304,15 +296,10 @@ export default function App() {
       }
 
       handleApplyImportedRoster({
-        csvText: data.csvText,
+        csvText: outcome.csvText,
         parsed,
         sourceUrl: savedSheetUrl,
         sourceLabel: label,
-      });
-    } catch {
-      setStatusBanner({
-        type: 'error',
-        message: 'Gagal terhubung ke server saat sinkronisasi ulang Google Spreadsheet.',
       });
     } finally {
       setSheetSyncing(false);

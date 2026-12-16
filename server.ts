@@ -235,7 +235,17 @@ async function startServer() {
       return;
     }
 
-    const outcome = await fetchGoogleSheetCsvSafely(validation.target.exportUrl);
+    let outcome = await fetchGoogleSheetCsvSafely(validation.target.exportUrl);
+    if (
+      !outcome.ok &&
+      validation.target.gvizCsvUrl !== validation.target.exportUrl &&
+      outcome.status !== 404
+    ) {
+      const gvizOutcome = await fetchGoogleSheetCsvSafely(validation.target.gvizCsvUrl);
+      if (gvizOutcome.ok) {
+        outcome = gvizOutcome;
+      }
+    }
     if (!outcome.ok) {
       res.status(outcome.status).json({ error: outcome.error });
       return;

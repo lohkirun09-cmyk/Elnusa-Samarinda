@@ -10,7 +10,10 @@ import {
   X,
 } from 'lucide-react';
 import { parseRosterCsv } from '../utils/scheduleEngine';
-import { normalizeGoogleSheetCsvUrl } from '../utils/spreadsheetImport';
+import {
+  fetchGoogleSheetCsvFromBrowser,
+  normalizeGoogleSheetCsvUrl,
+} from '../utils/spreadsheetImport';
 import { ParsedRoster } from '../utils/types';
 
 interface SpreadsheetImportModalProps {
@@ -104,44 +107,20 @@ export function SpreadsheetImportModal({
     setErrorMsg('');
     setPreview(null);
 
-    const check = normalizeGoogleSheetCsvUrl(sheetUrl);
-    if (!check.ok) {
-      setErrorMsg(check.error);
-      return;
-    }
-
     setLoading(true);
     try {
-      const response = await fetch('/api/import-sheet', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: sheetUrl.trim() }),
-      });
-
-      const data = (await response.json().catch(() => ({}))) as {
-        csvText?: string;
-        error?: string;
-        gid?: string | null;
-      };
-
-      if (!response.ok || !data.csvText) {
-        setErrorMsg(
-          data.error ||
-            'Gagal mengambil data dari Google Spreadsheet. Pastikan akses berbagi sudah dibuka.',
-        );
+      const outcome = await fetchGoogleSheetCsvFromBrowser(sheetUrl);
+      if (!outcome.ok) {
+        setErrorMsg(outcome.error);
         return;
       }
 
-      validateParsedRoster(data.csvText, {
+      validateParsedRoster(outcome.csvText, {
         sourceUrl: sheetUrl.trim(),
-        sourceLabel: data.gid
-          ? `Google Spreadsheet (Sheet #${data.gid})`
+        sourceLabel: outcome.gid
+          ? `Google Spreadsheet (Sheet #${outcome.gid})`
           : 'Google Spreadsheet Roster',
       });
-    } catch {
-      setErrorMsg(
-        'Tidak dapat terhubung ke layanan impor server. Periksa koneksi lalu coba lagi, atau gunakan tab Upload CSV.',
-      );
     } finally {
       setLoading(false);
     }
