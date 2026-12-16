@@ -37,8 +37,8 @@ test('Firestore rules enforce email_verified, strict IDs, Master Gate, and bluep
   assert.match(rules, /incoming\(\)\.updatedAt\s*==\s*request\.time/);
   assert.match(rules, /incoming\(\)\.ownerId\s*==\s*existing\(\)\.ownerId/);
   // Array bounds (Denial-of-Wallet guard)
-  assert.match(rules, /data\.rows\.size\(\)\s*<=\s*80/);
-  assert.match(rules, /data\.standbyPool\.size\(\)\s*<=\s*140/);
+  assert.match(rules, /data\.rows\.size\(\)\s*<=\s*100/);
+  assert.match(rules, /data\.standbyPool\.size\(\)\s*<=\s*200/);
   // Secure list query check
   assert.match(rules, /resource\.data\.ownerId\s*==\s*request\.auth\.uid/);
   // Validation synchronicity with blueprint maxLength constants

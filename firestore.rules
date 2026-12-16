@@ -97,10 +97,10 @@ service cloud.firestore {
         && data.documentTitle is string
         && data.documentTitle.size() <= 160
         && data.rows is list
-        && data.rows.size() <= 80
+        && data.rows.size() <= 100
         && (data.rows.size() == 0 || data.rows[0] is map)
         && data.standbyPool is list
-        && data.standbyPool.size() <= 140
+        && data.standbyPool.size() <= 200
         && (data.standbyPool.size() == 0 || data.standbyPool[0] is map)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;

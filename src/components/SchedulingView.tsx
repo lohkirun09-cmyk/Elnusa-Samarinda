@@ -1,5 +1,5 @@
-import React, { useMemo, useRef, useState } from 'react';
-import { Plus, RotateCcw, Search, Trash2, Upload } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { FileSpreadsheet, Loader2, Plus, RefreshCw, RotateCcw, Search, Trash2 } from 'lucide-react';
 import {
   defaultKeteranganForAssignment,
   getAvailableReplacements,
@@ -23,11 +23,14 @@ export type ScheduleFilterKey =
 interface SchedulingViewProps {
   plan: DailySchedulePlan;
   roster: ParsedRoster;
+  savedSheetUrl: string;
+  sheetSyncing: boolean;
   activeFilter: ScheduleFilterKey;
   onFilterChange: (filter: ScheduleFilterKey) => void;
   onDateChange: (newDate: string) => void;
   onRosterDayChange: (dayIndex: number) => void;
-  onImportCsv: (csvText: string) => void;
+  onOpenImportModal: () => void;
+  onResyncSheetUrl: () => void;
   onResetDefault: () => void;
   onApplyAbsence: (
     rowId: string,
@@ -72,19 +75,20 @@ const PRESET_KETERANGAN = [
 export function SchedulingView({
   plan,
   roster,
+  savedSheetUrl,
+  sheetSyncing,
   activeFilter,
   onFilterChange,
   onDateChange,
   onRosterDayChange,
-  onImportCsv,
+  onOpenImportModal,
+  onResyncSheetUrl,
   onResetDefault,
   onApplyAbsence,
   onApplyFleet,
   onAddManualRow,
   onRemoveRow,
 }: SchedulingViewProps) {
-  const fileInputRef = useRef<HTMLInputElement>(null);
-
   // Search query
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -228,19 +232,6 @@ export function SchedulingView({
     setShowAddForm(false);
   };
 
-  const handleCsvFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        onImportCsv(reader.result);
-      }
-    };
-    reader.readAsText(file);
-    e.target.value = '';
-  };
-
   const filterTabs: { key: ScheduleFilterKey; label: string }[] = [
     { key: 'ALL', label: `Semua (${plan.rows.length})` },
     { key: 'ABSENCE', label: 'Sakit & Izin' },
@@ -255,74 +246,106 @@ export function SchedulingView({
       {/* Top Schedule Controls Bar */}
       <section
         aria-label="Pengaturan Siklus dan Tanggal Penjadwalan H-1"
-        className="bg-white border border-slate-200 rounded-lg p-4 flex flex-wrap items-end justify-between gap-4"
+        className="bg-white border border-slate-200 rounded-lg p-4 space-y-3"
       >
-        <div className="flex flex-wrap items-end gap-4">
-          <div>
-            <label
-              htmlFor="sched-target-date"
-              className="block text-xs font-medium text-slate-600 mb-1"
-            >
-              Tanggal Plan Kerja (H-1)
-            </label>
-            <input
-              id="sched-target-date"
-              type="date"
-              value={plan.targetDate}
-              onChange={(e) => {
-                if (e.target.value) onDateChange(e.target.value);
-              }}
-              className="px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0B3B66]/30 focus:border-[#0B3B66]"
-            />
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div className="flex flex-wrap items-end gap-4">
+            <div>
+              <label
+                htmlFor="sched-target-date"
+                className="block text-xs font-medium text-slate-600 mb-1"
+              >
+                Tanggal Plan Kerja (H-1)
+              </label>
+              <input
+                id="sched-target-date"
+                type="date"
+                value={plan.targetDate}
+                onChange={(e) => {
+                  if (e.target.value) onDateChange(e.target.value);
+                }}
+                className="px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0B3B66]/30 focus:border-[#0B3B66]"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="sched-roster-day"
+                className="block text-xs font-medium text-slate-600 mb-1"
+              >
+                Tanggal Kolom Roster Database
+              </label>
+              <select
+                id="sched-roster-day"
+                value={currentDayIndex}
+                onChange={(e) => onRosterDayChange(Number(e.target.value))}
+                className="px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0B3B66]/30 focus:border-[#0B3B66]"
+              >
+                {roster.dayNumbers.map((dayNum, idx) => (
+                  <option key={`${dayNum}-${idx}`} value={idx}>
+                    {roster.dateIsoList[idx]
+                      ? `${roster.dayLabels[idx]} (${roster.dateIsoList[idx]})`
+                      : `Hari ke-${dayNum} (${roster.dayLabels[idx] || '-'})`}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
-          <div>
-            <label
-              htmlFor="sched-roster-day"
-              className="block text-xs font-medium text-slate-600 mb-1"
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenImportModal}
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-[#0B3B66] bg-slate-50 hover:bg-slate-100 border border-[#0B3B66]/30 rounded-md transition-colors whitespace-nowrap cursor-pointer"
             >
-              Siklus Roster Master (CSV)
-            </label>
-            <select
-              id="sched-roster-day"
-              value={currentDayIndex}
-              onChange={(e) => onRosterDayChange(Number(e.target.value))}
-              className="px-3 py-2 text-xs font-mono bg-white border border-slate-300 rounded-md text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#0B3B66]/30 focus:border-[#0B3B66]"
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              <span>Import Link Spreadsheet</span>
+            </button>
+            {savedSheetUrl && (
+              <button
+                type="button"
+                disabled={sheetSyncing}
+                onClick={onResyncSheetUrl}
+                className="inline-flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 disabled:opacity-50 border border-slate-300 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+              >
+                {sheetSyncing ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="w-3.5 h-3.5" />
+                )}
+                <span>Sinkron Ulang</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onResetDefault}
+              className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-md transition-colors whitespace-nowrap cursor-pointer"
             >
-              {roster.dayNumbers.map((dayNum, idx) => (
-                <option key={dayNum} value={idx}>
-                  Hari ke-{dayNum} ({roster.dayLabels[idx] || '-'})
-                </option>
-              ))}
-            </select>
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Reset Master</span>
+            </button>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".csv,.txt"
-            onChange={handleCsvFileChange}
-            className="hidden"
-            aria-label="Pilih file CSV jadwal master AMT"
-          />
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-md transition-colors whitespace-nowrap cursor-pointer"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            <span>Impor CSV Roster</span>
-          </button>
-          <button
-            type="button"
-            onClick={onResetDefault}
-            className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 border border-slate-300 rounded-md transition-colors whitespace-nowrap cursor-pointer"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>Reset Master</span>
-          </button>
+        {/* Active Roster Database Summary Strip */}
+        <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono">
+            <span>
+              Database: <strong className="text-slate-900">{roster.personnel.length} AMT</strong>
+            </span>
+            <span>
+              Armada: <strong className="text-slate-900">{roster.allNopols.length} Nopol</strong>
+            </span>
+            <span>
+              Cadangan: <strong className="text-slate-900">{roster.cadanganCount} Kru</strong>
+            </span>
+            <span>
+              Periode: <strong className="text-slate-900">{roster.dayNumbers.length} Hari</strong>
+            </span>
+          </div>
+          <div className="text-slate-500 truncate max-w-md">
+            Sumber: <span className="font-medium text-slate-700">{roster.sourceLabel || roster.title}</span>
+          </div>
         </div>
       </section>
 
@@ -362,7 +385,7 @@ export function SchedulingView({
                     .filter((r) => r.fleetAssignment !== FleetAssignmentType.MAINTENANCE)
                     .map((row) => (
                       <option key={row.id} value={row.id}>
-                        {row.nopol} — {row.awak1.originalName || '-'} / {row.awak2.originalName || '-'}
+                        {row.nopol} [{row.jam || '-'}] — {row.awak1.originalName || '-'} / {row.awak2.originalName || '-'}
                       </option>
                     ))}
                 </select>
@@ -521,7 +544,7 @@ export function SchedulingView({
                 >
                   {plan.rows.map((row) => (
                     <option key={row.id} value={row.id}>
-                      {row.nopol} (Saat ini: {row.fleetAssignment.replace('_', ' ')})
+                      {row.nopol} [{row.jam || 'MAINT'}] ({row.fleetAssignment.replace('_', ' ')})
                     </option>
                   ))}
                 </select>

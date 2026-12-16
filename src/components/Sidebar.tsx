@@ -3,6 +3,7 @@ import {
   CalendarClock,
   Cloud,
   CloudOff,
+  FileSpreadsheet,
   ImageDown,
   LayoutDashboard,
   LogOut,
@@ -17,9 +18,16 @@ interface SidebarProps {
   onSelectTab: (tab: ActiveTab) => void;
   targetDate: string;
   rosterDayNumber: number;
+  rosterStats: {
+    personnelCount: number;
+    nopolCount: number;
+    cadanganCount: number;
+    hasLinkedSheet: boolean;
+  };
   unresolvedAbsences: number;
   user: User | null;
   cloudSyncing: boolean;
+  onOpenImportModal: () => void;
   onSignIn: () => void;
   onSignOut: () => void;
   mobileOpen: boolean;
@@ -31,9 +39,11 @@ export function Sidebar({
   onSelectTab,
   targetDate,
   rosterDayNumber,
+  rosterStats,
   unresolvedAbsences,
   user,
   cloudSyncing,
+  onOpenImportModal,
   onSignIn,
   onSignOut,
   mobileOpen,
@@ -121,15 +131,28 @@ export function Sidebar({
         })}
       </nav>
 
-      {/* Active H-1 Schedule Context */}
-      <div className="px-5 py-4 border-t border-slate-800 space-y-1.5 text-xs">
-        <div className="text-slate-400">Plan Kerja Aktif (H-1)</div>
-        <div className="font-mono font-semibold text-white">
-          {formatIndonesianDateUpper(targetDate)}
+      {/* Active H-1 Schedule Context & Roster Import Shortcut */}
+      <div className="px-4 py-4 border-t border-slate-800 space-y-2.5 text-xs">
+        <div className="px-1 space-y-1">
+          <div className="text-slate-400">Plan Kerja Aktif (H-1)</div>
+          <div className="font-mono font-semibold text-white">
+            {formatIndonesianDateUpper(targetDate)}
+          </div>
+          <div className="text-[11px] font-mono text-slate-400">
+            Tgl Roster {rosterDayNumber} · {rosterStats.personnelCount} AMT · {rosterStats.nopolCount} Nopol
+          </div>
         </div>
-        <div className="text-slate-400">
-          Siklus Roster Hari ke-{rosterDayNumber}
-        </div>
+        <button
+          type="button"
+          onClick={() => {
+            onOpenImportModal();
+            onCloseMobile();
+          }}
+          className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-slate-100 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-md transition-colors cursor-pointer"
+        >
+          <FileSpreadsheet className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+          <span>Import Link Spreadsheet</span>
+        </button>
       </div>
 
       {/* Cloud Sync / Google Auth */}

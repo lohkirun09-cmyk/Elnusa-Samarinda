@@ -28,12 +28,33 @@ export interface RosterCrewRow {
   dailyAssignments: string[];
 }
 
+export interface RosterPersonRow {
+  no: number;
+  nopol: string;
+  name: string;
+  nipp: string;
+  posisi: 'AMT I' | 'AMT II';
+  rosterPattern: string;
+  isCadangan: boolean;
+  /** Daily status indexed by dayIndex (0 .. dayNumbers.length - 1). */
+  dailyStatus: ('ON' | 'OFF')[];
+}
+
 export interface ParsedRoster {
+  format: 'matrix_v2' | 'legacy_v1';
   title: string;
   dayLabels: string[];
   dayNumbers: number[];
+  /** ISO dates (YYYY-MM-DD) when the spreadsheet header provides calendar dates (e.g. 12-01-26). */
+  dateIsoList: string[];
+  /** Legacy paired-crew format rows (populated for legacy_v1, empty for matrix_v2). */
   crews: RosterCrewRow[];
+  /** New per-person matrix format rows (populated for matrix_v2, synthesized for legacy_v1). */
+  personnel: RosterPersonRow[];
   allNopols: string[];
+  cadanganCount: number;
+  sourceUrl?: string;
+  sourceLabel?: string;
 }
 
 export interface CrewSlotState {

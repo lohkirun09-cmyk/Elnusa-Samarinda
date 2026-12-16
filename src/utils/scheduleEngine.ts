@@ -1,4 +1,4 @@
-import { lookupNipp } from './rosterSeed';
+import { lookupNipp, splitNameAndNipp } from './rosterSeed';
 import {
   AbsenceRecordView,
   AttendanceStatus,
@@ -10,6 +10,7 @@ import {
   ParsedRoster,
   ReplacementCandidate,
   RosterCrewRow,
+  RosterPersonRow,
   ScheduleRow,
   ShiftCategory,
   StandbyCrewMember,
@@ -28,6 +29,21 @@ const INDONESIAN_MONTHS_UPPER = [
   'OKTOBER',
   'NOVEMBER',
   'DESEMBER',
+];
+
+const INDONESIAN_MONTHS_SHORT = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'Mei',
+  'Jun',
+  'Jul',
+  'Agu',
+  'Sep',
+  'Okt',
+  'Nov',
+  'Des',
 ];
 
 export function formatIndonesianDateUpper(isoDate: string): string {
@@ -50,11 +66,155 @@ export function getTomorrowIsoDate(referenceDate = new Date()): string {
 }
 
 /**
- * Normalizes shorthand numeric typos inside the FT Samarinda CSV roster
+ * RFC-4180 compliant single CSV line splitter supporting quoted fields and escaped quotes.
+ */
+function splitCsvLine(line: string): string[] {
+  const result: string[] = [];
+  let current = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        current += '"';
+        i += 1;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === ',' && !inQuotes) {
+      result.push(current);
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  result.push(current);
+  return result;
+}
+
+function normalizeYear(rawYear: number): number {
+  if (rawYear >= 100) return rawYear;
+  return rawYear >= 70 ? 1900 + rawYear : 2000 + rawYear;
+}
+
+interface ParsedHeaderDates {
+  dayNumbers: number[];
+  dayLabels: string[];
+  dateIsoList: string[];
+  inferredMonthYear: string;
+}
+
+function parseMatrixDateHeaders(rawHeaders: string[]): ParsedHeaderDates {
+  const trimmedHeaders = rawHeaders.map((h) => h.trim());
+
+  // Inspect 3-part delimited dates (MM-DD-YY, DD-MM-YY, YYYY-MM-DD, MM/DD/YYYY, DD/MM/YYYY)
+  const triples: (number[] | null)[] = trimmedHeaders.map((h) => {
+    const m = h.match(/^(\d{1,4})[-/](\d{1,2})[-/](\d{1,4})$/);
+    if (!m) return null;
+    return [Number(m[1]), Number(m[2]), Number(m[3])];
+  });
+
+  // Detect whether 2-digit first/second parts are MM-DD-YY or DD-MM-YY across the whole header row
+  const nonIsoTriples = triples.filter((t): t is number[] => t !== null && t[0] < 1000);
+  const firstPartSet = new Set(nonIsoTriples.map((t) => t[0]));
+  const secondPartSet = new Set(nonIsoTriples.map((t) => t[1]));
+  const firstHasOver12 = nonIsoTriples.some((t) => t[0] > 12);
+  const secondHasOver12 = nonIsoTriples.some((t) => t[1] > 12);
+
+  let isMonthFirst = true;
+  if (firstHasOver12 && !secondHasOver12) {
+    isMonthFirst = false;
+  } else if (secondHasOver12 && !firstHasOver12) {
+    isMonthFirst = true;
+  } else if (secondPartSet.size < firstPartSet.size) {
+    // Second position stays constant (month), first varies (day) -> DD-MM-YY
+    isMonthFirst = false;
+  }
+
+  const dayNumbers: number[] = [];
+  const dayLabels: string[] = [];
+  const dateIsoList: string[] = [];
+  let inferredMonthYear = '';
+
+  for (let i = 0; i < trimmedHeaders.length; i++) {
+    const raw = trimmedHeaders[i];
+    if (!raw) continue;
+
+    const triple = triples[i];
+    if (triple) {
+      let year: number;
+      let month: number;
+      let day: number;
+
+      if (triple[0] >= 1000) {
+        // YYYY-MM-DD
+        [year, month, day] = triple;
+      } else if (isMonthFirst) {
+        // MM-DD-YY or MM/DD/YYYY
+        month = triple[0];
+        day = triple[1];
+        year = normalizeYear(triple[2]);
+      } else {
+        // DD-MM-YY or DD/MM/YYYY
+        day = triple[0];
+        month = triple[1];
+        year = normalizeYear(triple[2]);
+      }
+
+      if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+        const iso = `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+        const shortMonth = INDONESIAN_MONTHS_SHORT[month - 1] || '';
+        dayNumbers.push(day);
+        dayLabels.push(`${String(day).padStart(2, '0')} ${shortMonth}`);
+        dateIsoList.push(iso);
+        if (!inferredMonthYear) {
+          inferredMonthYear = `${INDONESIAN_MONTHS_UPPER[month - 1]} ${year}`;
+        }
+        continue;
+      }
+    }
+
+    // Plain day number column fallback (e.g., "1", "2", ..., "31")
+    const plainNum = Number(raw);
+    if (!Number.isNaN(plainNum) && plainNum >= 1 && plainNum <= 31) {
+      dayNumbers.push(plainNum);
+      dayLabels.push(`Tgl ${plainNum}`);
+      dateIsoList.push('');
+    }
+  }
+
+  return { dayNumbers, dayLabels, dateIsoList, inferredMonthYear };
+}
+
+function normalizeMatrixStatusCell(rawCell: string): 'ON' | 'OFF' {
+  const val = (rawCell || '').trim().toUpperCase();
+  if (!val || val === 'OFF' || val === '0' || val === 'LIBUR' || val === '-') {
+    return 'OFF';
+  }
+  if (
+    val === '1' ||
+    val === 'ON' ||
+    val === 'HADIR' ||
+    val === 'MASUK' ||
+    val === 'KERJA' ||
+    val === 'SHIFT' ||
+    val === 'S1' ||
+    val === 'S2' ||
+    val === 'YES'
+  ) {
+    return 'ON';
+  }
+  // Any non-OFF non-empty code (e.g. a truck plate or shift marker) counts as ON
+  return 'ON';
+}
+
+/**
+ * Normalizes shorthand numeric typos inside the legacy FT Samarinda CSV roster
  * (for example "89" -> "B9489SFV", "04" -> "B9704SFU", "03" -> "B9703SFU")
  * using the row's homeNopol or adjacent day's plate.
  */
-function normalizeAssignmentCell(
+function normalizeLegacyAssignmentCell(
   rawCell: string,
   homeNopol: string,
   previousValidPlate: string,
@@ -64,7 +224,6 @@ function normalizeAssignmentCell(
   if (!val) return 'OFF';
   if (val === 'OFF' || val === 'STANDBY') return val;
 
-  // Shorthand numeric suffix typo (e.g. "03", "04", "89")
   if (/^\d{2,3}$/.test(val)) {
     if (previousValidPlate && previousValidPlate.includes(val)) {
       return previousValidPlate;
@@ -81,40 +240,129 @@ function normalizeAssignmentCell(
   return val;
 }
 
-export function parseRosterCsv(csvText: string): ParsedRoster {
-  const lines = csvText
-    .replace(/\r\n/g, '\n')
-    .replace(/\r/g, '\n')
-    .split('\n')
-    .filter((line) => line.trim().length > 0);
+function parseMatrixV2Csv(
+  lines: string[],
+  headerRowIdx: number,
+  options?: { sourceUrl?: string; sourceLabel?: string },
+): ParsedRoster {
+  const headerCols = splitCsvLine(lines[headerRowIdx]).map((c) => c.trim());
+  const lowerHeaders = headerCols.map((c) => c.toLowerCase());
 
-  const title = (lines[0]?.split(',')[0] || 'JADWAL KERJA AMT FT SAMARINDA').trim();
+  const nopolColIdx = lowerHeaders.findIndex((h) => /^no\.?\s*pol$|^nopol$/.test(h));
+  const namaColIdx = lowerHeaders.findIndex((h) => h.includes('nama'));
+  const posisiColIdx = lowerHeaders.findIndex((h) => h.includes('posisi') || h.includes('jabatan'));
+  const rosterColIdx = lowerHeaders.findIndex((h) => h.includes('roster') || h.includes('pola'));
 
-  // Locate header row starting with "NO,"
+  const firstDateColIdx = Math.max(nopolColIdx, namaColIdx, posisiColIdx, rosterColIdx) + 1;
+  const rawDateHeaders = headerCols.slice(firstDateColIdx);
+  const { dayNumbers, dayLabels, dateIsoList, inferredMonthYear } =
+    parseMatrixDateHeaders(rawDateHeaders);
+
+  const personnel: RosterPersonRow[] = [];
+  const nopolOrder: string[] = [];
+  const nopolSeen = new Set<string>();
+  let cadanganCount = 0;
+
+  for (let i = headerRowIdx + 1; i < lines.length; i++) {
+    const cols = splitCsvLine(lines[i]);
+    const rawNopol = (cols[nopolColIdx >= 0 ? nopolColIdx : 0] || '').trim().toUpperCase();
+    const rawNama = (cols[namaColIdx >= 0 ? namaColIdx : 1] || '').trim();
+    const rawPosisi = (cols[posisiColIdx >= 0 ? posisiColIdx : 2] || '').trim().toUpperCase();
+    const rawRoster = (rosterColIdx >= 0 ? cols[rosterColIdx] || '' : '4:2').trim() || '4:2';
+
+    // Skip blank rows and legend/footer rows (e.g. "AMT TERJADWAL ON = 1")
+    if (!rawNama) continue;
+    if (rawNopol.startsWith('AMT TERJADWAL') || rawNama.startsWith('AMT TERJADWAL')) continue;
+    if (/^KETERANGAN|^CATATAN|^LEGEND/i.test(rawNopol)) continue;
+
+    const { name, nipp: extractedNipp } = splitNameAndNipp(rawNama);
+    if (!name) continue;
+
+    const isCadangan =
+      !rawNopol || rawNopol === 'CADANGAN' || rawNopol === 'STANDBY' || rawNopol === 'BACKUP';
+    const normalizedNopol = isCadangan ? 'CADANGAN' : rawNopol.replace(/\s+/g, '');
+
+    if (isCadangan) {
+      cadanganCount += 1;
+    } else if (!nopolSeen.has(normalizedNopol)) {
+      nopolSeen.add(normalizedNopol);
+      nopolOrder.push(normalizedNopol);
+    }
+
+    const posisi: 'AMT I' | 'AMT II' =
+      rawPosisi.includes('II') || /\b2\b/.test(rawPosisi) ? 'AMT II' : 'AMT I';
+
+    const dailyStatus: ('ON' | 'OFF')[] = [];
+    for (let d = 0; d < dayNumbers.length; d++) {
+      dailyStatus.push(normalizeMatrixStatusCell(cols[firstDateColIdx + d] || ''));
+    }
+
+    personnel.push({
+      no: personnel.length + 1,
+      nopol: normalizedNopol,
+      name,
+      nipp: extractedNipp || lookupNipp(name),
+      posisi,
+      rosterPattern: rawRoster,
+      isCadangan,
+      dailyStatus,
+    });
+  }
+
+  const title =
+    options?.sourceLabel ||
+    (inferredMonthYear
+      ? `JADWAL ROSTER AMT FT SAMARINDA ${inferredMonthYear}`
+      : 'JADWAL ROSTER AMT FT SAMARINDA');
+
+  return {
+    format: 'matrix_v2',
+    title,
+    dayLabels,
+    dayNumbers,
+    dateIsoList,
+    crews: [],
+    personnel,
+    allNopols: nopolOrder,
+    cadanganCount,
+    sourceUrl: options?.sourceUrl,
+    sourceLabel: options?.sourceLabel,
+  };
+}
+
+function parseLegacyV1Csv(
+  lines: string[],
+  options?: { sourceUrl?: string; sourceLabel?: string },
+): ParsedRoster {
+  const title =
+    options?.sourceLabel ||
+    (splitCsvLine(lines[0] || '')[0] || 'JADWAL KERJA AMT FT SAMARINDA').trim();
+
   let headerRowIdx = lines.findIndex((l) => /^NO\s*,/i.test(l.trim()));
   if (headerRowIdx < 0) {
     headerRowIdx = 4;
   }
 
-  const dayLabelRow = (lines[headerRowIdx + 1] || '').split(',');
-  const dayNumberRow = (lines[headerRowIdx + 2] || '').split(',');
+  const dayLabelRow = splitCsvLine(lines[headerRowIdx + 1] || '');
+  const dayNumberRow = splitCsvLine(lines[headerRowIdx + 2] || '');
 
   const dayNumbers: number[] = [];
   const dayLabels: string[] = [];
+  const dateIsoList: string[] = [];
 
   for (let col = 5; col < dayNumberRow.length; col++) {
     const num = Number((dayNumberRow[col] || '').trim());
     if (!Number.isNaN(num) && num > 0) {
       dayNumbers.push(num);
       dayLabels.push((dayLabelRow[col] || '').trim() || `H${num}`);
+      dateIsoList.push('');
     }
   }
 
-  // First pass: collect all valid home NOPOLs so shorthand cell fixes have full context
   const knownNopols = new Set<string>();
   const dataStartIdx = headerRowIdx + 3;
   for (let i = dataStartIdx; i < lines.length; i++) {
-    const cols = lines[i].split(',');
+    const cols = splitCsvLine(lines[i]);
     const home = (cols[1] || '').trim().toUpperCase();
     if (home && home.length >= 6) {
       knownNopols.add(home);
@@ -122,8 +370,11 @@ export function parseRosterCsv(csvText: string): ParsedRoster {
   }
 
   const crews: RosterCrewRow[] = [];
+  const personnel: RosterPersonRow[] = [];
+  let cadanganCount = 0;
+
   for (let i = dataStartIdx; i < lines.length; i++) {
-    const cols = lines[i].split(',');
+    const cols = splitCsvLine(lines[i]);
     const no = Number((cols[0] || '').trim());
     if (Number.isNaN(no) || no <= 0) continue;
 
@@ -136,7 +387,7 @@ export function parseRosterCsv(csvText: string): ParsedRoster {
     let lastPlate = homeNopol;
     for (let d = 0; d < dayNumbers.length; d++) {
       const rawCell = cols[5 + d] || '';
-      const normalized = normalizeAssignmentCell(rawCell, homeNopol, lastPlate, knownNopols);
+      const normalized = normalizeLegacyAssignmentCell(rawCell, homeNopol, lastPlate, knownNopols);
       if (normalized !== 'OFF' && normalized !== 'STANDBY') {
         lastPlate = normalized;
         knownNopols.add(normalized);
@@ -152,22 +403,120 @@ export function parseRosterCsv(csvText: string): ParsedRoster {
       awak2,
       dailyAssignments,
     });
+
+    const isCadangan = !homeNopol;
+    const statusList: ('ON' | 'OFF')[] = dailyAssignments.map((a) => (a === 'OFF' ? 'OFF' : 'ON'));
+    if (awak1) {
+      if (isCadangan) cadanganCount += 1;
+      personnel.push({
+        no: personnel.length + 1,
+        nopol: homeNopol || 'CADANGAN',
+        name: awak1,
+        nipp: lookupNipp(awak1),
+        posisi: 'AMT I',
+        rosterPattern: '4:2',
+        isCadangan,
+        dailyStatus: statusList,
+      });
+    }
+    if (awak2) {
+      if (isCadangan) cadanganCount += 1;
+      personnel.push({
+        no: personnel.length + 1,
+        nopol: homeNopol || 'CADANGAN',
+        name: awak2,
+        nipp: lookupNipp(awak2),
+        posisi: 'AMT II',
+        rosterPattern: '4:2',
+        isCadangan,
+        dailyStatus: statusList,
+      });
+    }
   }
 
   return {
+    format: 'legacy_v1',
     title,
     dayLabels,
     dayNumbers,
+    dateIsoList,
     crews,
+    personnel,
     allNopols: Array.from(knownNopols).sort(),
+    cadanganCount,
+    sourceUrl: options?.sourceUrl,
+    sourceLabel: options?.sourceLabel,
   };
 }
 
-function makeCrewSlot(name: string): CrewSlotState {
-  const clean = name.trim().toUpperCase();
+/**
+ * Parses either:
+ * - Format A (matrix_v2): Nopol,Nama AMT,Posisi,Roster,12-01-26,... (December 2026 Google Sheet format)
+ * - Format B (legacy_v1): NO,NO. POL,KL,NAMA AWAK I,NAMA AWAK II,... (Legacy FT Samarinda format)
+ */
+export function parseRosterCsv(
+  csvText: string,
+  options?: { sourceUrl?: string; sourceLabel?: string },
+): ParsedRoster {
+  const cleanedText = (csvText || '').replace(/^\uFEFF/, '');
+  const lines = cleanedText
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .split('\n')
+    .filter((line) => line.replace(/,/g, '').trim().length > 0);
+
+  if (lines.length === 0) {
+    return {
+      format: 'matrix_v2',
+      title: options?.sourceLabel || 'JADWAL ROSTER AMT FT SAMARINDA',
+      dayLabels: [],
+      dayNumbers: [],
+      dateIsoList: [],
+      crews: [],
+      personnel: [],
+      allNopols: [],
+      cadanganCount: 0,
+      sourceUrl: options?.sourceUrl,
+      sourceLabel: options?.sourceLabel,
+    };
+  }
+
+  // Detect Format A (matrix_v2) in the first 10 non-empty rows
+  const scanLimit = Math.min(lines.length, 10);
+  for (let i = 0; i < scanLimit; i++) {
+    const cols = splitCsvLine(lines[i]).map((c) => c.trim().toLowerCase());
+    const hasNopol = cols.some((c) => /^no\.?\s*pol$|^nopol$/.test(c));
+    const hasNama = cols.some((c) => c.includes('nama amt') || c === 'nama');
+    const hasPosisi = cols.some((c) => c.includes('posisi') || c.includes('jabatan'));
+    if (hasNopol && hasNama && hasPosisi) {
+      return parseMatrixV2Csv(lines, i, options);
+    }
+  }
+
+  return parseLegacyV1Csv(lines, options);
+}
+
+/**
+ * Resolves the best matching dayIndex in a ParsedRoster for a given YYYY-MM-DD targetDate.
+ */
+export function findDayIndexForDate(roster: ParsedRoster, isoDate: string): number {
+  if (roster.dateIsoList.length > 0) {
+    const exactIdx = roster.dateIsoList.indexOf(isoDate);
+    if (exactIdx >= 0) return exactIdx;
+  }
+  const dayPart = Number(isoDate.split('-')[2]);
+  if (!Number.isNaN(dayPart) && dayPart >= 1 && dayPart <= 31) {
+    const byDayNum = roster.dayNumbers.indexOf(dayPart);
+    if (byDayNum >= 0) return byDayNum;
+  }
+  return 0;
+}
+
+function makeCrewSlot(name: string, explicitNipp = ''): CrewSlotState {
+  const { name: clean, nipp: inlineNipp } = splitNameAndNipp(name);
   return {
     originalName: clean,
-    nipp: lookupNipp(clean),
+    nipp: explicitNipp || inlineNipp || lookupNipp(clean),
     status: AttendanceStatus.HADIR,
     replacementName: '',
     replacementNipp: '',
@@ -175,21 +524,217 @@ function makeCrewSlot(name: string): CrewSlotState {
   };
 }
 
-/**
- * Generates an H-1 DailySchedulePlan from a ParsedRoster for a given day index.
- * Optionally seeds realistic operational overrides (Sakit/Izin + MT Pengganti,
- * RAE Balikpapan, RAE Berau, Maintenance) so the dashboard is immediately
- * representative of daily FT Samarinda operations.
- */
-export function buildDailyPlanFromRoster(
-  roster: ParsedRoster,
-  dayIndex: number,
-  targetDate: string,
-  seedDemoOverrides = false,
-): DailySchedulePlan {
-  const safeDayIndex = Math.max(0, Math.min(dayIndex, Math.max(0, roster.dayNumbers.length - 1)));
-  const dayNumber = roster.dayNumbers[safeDayIndex] ?? safeDayIndex + 2;
+function makeEmptyCrewSlot(): CrewSlotState {
+  return {
+    originalName: '',
+    nipp: '',
+    status: AttendanceStatus.HADIR,
+    replacementName: '',
+    replacementNipp: '',
+    note: '',
+  };
+}
 
+function buildMatrixV2RowsAndStandby(
+  roster: ParsedRoster,
+  safeDayIndex: number,
+): { activeRows: ScheduleRow[]; standbyPool: StandbyCrewMember[] } {
+  // Group home personnel by Nopol and separate CADANGAN personnel
+  const homeByNopol = new Map<string, RosterPersonRow[]>();
+  for (const nopol of roster.allNopols) {
+    homeByNopol.set(nopol, []);
+  }
+
+  const cadanganOnAmt1: RosterPersonRow[] = [];
+  const cadanganOnAmt2: RosterPersonRow[] = [];
+  const offPool: StandbyCrewMember[] = [];
+
+  for (const person of roster.personnel) {
+    const statusToday = person.dailyStatus[safeDayIndex] || 'OFF';
+    if (person.isCadangan) {
+      if (statusToday === 'ON') {
+        if (person.posisi === 'AMT II') {
+          cadanganOnAmt2.push(person);
+        } else {
+          cadanganOnAmt1.push(person);
+        }
+      } else {
+        offPool.push({
+          name: person.name,
+          nipp: person.nipp,
+          role: person.posisi === 'AMT II' ? 'awak2' : 'awak1',
+          sourceStatus: 'OFF',
+          rosterNo: person.no,
+        });
+      }
+      continue;
+    }
+
+    if (statusToday === 'ON') {
+      const list = homeByNopol.get(person.nopol) || [];
+      list.push(person);
+      homeByNopol.set(person.nopol, list);
+    } else {
+      offPool.push({
+        name: person.name,
+        nipp: person.nipp,
+        role: person.posisi === 'AMT II' ? 'awak2' : 'awak1',
+        sourceStatus: 'OFF',
+        rosterNo: person.no,
+      });
+    }
+  }
+
+  const takeCadanganAwak1 = (): RosterPersonRow | undefined =>
+    cadanganOnAmt1.shift() || cadanganOnAmt2.shift();
+  const takeCadanganAwak2 = (): RosterPersonRow | undefined =>
+    cadanganOnAmt2.shift() || cadanganOnAmt1.shift();
+
+  const shiftPairedRows: ScheduleRow[] = [];
+  const prioritasRows: ScheduleRow[] = [];
+  const noShiftRows: ScheduleRow[] = [];
+
+  for (const nopol of roster.allNopols) {
+    const activeHome = homeByNopol.get(nopol) || [];
+
+    if (activeHome.length === 0) {
+      // Home crew is OFF on this date — cover the unit from active CADANGAN (ON) pool
+      const cover1 = takeCadanganAwak1();
+      const cover2 = takeCadanganAwak2();
+      if (!cover1 && !cover2) continue;
+
+      prioritasRows.push({
+        id: `row-${nopol}-cov`,
+        no: 0,
+        jam: '03:30',
+        shiftCategory: ShiftCategory.SHIFT_1,
+        nopol,
+        kl: '16',
+        awak1: cover1 ? makeCrewSlot(cover1.name, cover1.nipp) : makeEmptyCrewSlot(),
+        awak2: cover2 ? makeCrewSlot(cover2.name, cover2.nipp) : makeEmptyCrewSlot(),
+        fleetAssignment: FleetAssignmentType.OPERASIONAL,
+        keterangan: 'MT PRIORITAS LUAR KOTA',
+      });
+      continue;
+    }
+
+    const amt1List = activeHome.filter((p) => p.posisi === 'AMT I');
+    const amt2List = activeHome.filter((p) => p.posisi === 'AMT II');
+
+    if (activeHome.length >= 4) {
+      // 4 crew ON -> Shift 1 (03:30) pair + Shift 2 (07:30) pair
+      const s1a1 = amt1List.shift() || amt2List.shift();
+      const s1a2 = amt2List.shift() || amt1List.shift();
+      const s2a1 = amt1List.shift() || amt2List.shift();
+      const s2a2 = amt2List.shift() || amt1List.shift();
+
+      shiftPairedRows.push({
+        id: `row-${nopol}-s1`,
+        no: 0,
+        jam: '03:30',
+        shiftCategory: ShiftCategory.SHIFT_1,
+        nopol,
+        kl: '16',
+        awak1: s1a1 ? makeCrewSlot(s1a1.name, s1a1.nipp) : makeEmptyCrewSlot(),
+        awak2: s1a2 ? makeCrewSlot(s1a2.name, s1a2.nipp) : makeEmptyCrewSlot(),
+        fleetAssignment: FleetAssignmentType.OPERASIONAL,
+        keterangan: 'SHIFT 1',
+      });
+      shiftPairedRows.push({
+        id: `row-${nopol}-s2`,
+        no: 0,
+        jam: '07:30',
+        shiftCategory: ShiftCategory.SHIFT_2,
+        nopol,
+        kl: '16',
+        awak1: s2a1 ? makeCrewSlot(s2a1.name, s2a1.nipp) : makeEmptyCrewSlot(),
+        awak2: s2a2 ? makeCrewSlot(s2a2.name, s2a2.nipp) : makeEmptyCrewSlot(),
+        fleetAssignment: FleetAssignmentType.OPERASIONAL,
+        keterangan: 'SHIFT 2',
+      });
+    } else if (activeHome.length === 3) {
+      // 3 crew ON -> Shift 1 (03:30) solo AMT I + Shift 2 (07:30) pair (matching reference sheet)
+      const s1a1 = amt1List.shift() || amt2List.shift();
+      const s2a1 = amt1List.shift() || amt2List.shift();
+      const s2a2 = amt2List.shift() || amt1List.shift();
+
+      shiftPairedRows.push({
+        id: `row-${nopol}-s1`,
+        no: 0,
+        jam: '03:30',
+        shiftCategory: ShiftCategory.SHIFT_1,
+        nopol,
+        kl: '16',
+        awak1: s1a1 ? makeCrewSlot(s1a1.name, s1a1.nipp) : makeEmptyCrewSlot(),
+        awak2: makeEmptyCrewSlot(),
+        fleetAssignment: FleetAssignmentType.OPERASIONAL,
+        keterangan: 'SHIFT 1',
+      });
+      shiftPairedRows.push({
+        id: `row-${nopol}-s2`,
+        no: 0,
+        jam: '07:30',
+        shiftCategory: ShiftCategory.SHIFT_2,
+        nopol,
+        kl: '16',
+        awak1: s2a1 ? makeCrewSlot(s2a1.name, s2a1.nipp) : makeEmptyCrewSlot(),
+        awak2: s2a2 ? makeCrewSlot(s2a2.name, s2a2.nipp) : makeEmptyCrewSlot(),
+        fleetAssignment: FleetAssignmentType.OPERASIONAL,
+        keterangan: 'SHIFT 2',
+      });
+    } else {
+      // 1 or 2 crew ON -> Single shift (05:00)
+      const a1 = amt1List.shift() || amt2List.shift();
+      const a2 = amt2List.shift() || amt1List.shift();
+      noShiftRows.push({
+        id: `row-${nopol}-ns`,
+        no: 0,
+        jam: '05:00',
+        shiftCategory: ShiftCategory.NO_SHIFT,
+        nopol,
+        kl: '16',
+        awak1: a1 ? makeCrewSlot(a1.name, a1.nipp) : makeEmptyCrewSlot(),
+        awak2: a2 ? makeCrewSlot(a2.name, a2.nipp) : makeEmptyCrewSlot(),
+        fleetAssignment: FleetAssignmentType.OPERASIONAL,
+        keterangan: '',
+      });
+    }
+  }
+
+  // Remaining unassigned CADANGAN (ON) personnel become preferred STANDBY replacements
+  const standbyPool: StandbyCrewMember[] = [
+    ...cadanganOnAmt1.map((p) => ({
+      name: p.name,
+      nipp: p.nipp,
+      role: 'awak1' as const,
+      sourceStatus: 'STANDBY' as const,
+      rosterNo: p.no,
+    })),
+    ...cadanganOnAmt2.map((p) => ({
+      name: p.name,
+      nipp: p.nipp,
+      role: 'awak2' as const,
+      sourceStatus: 'STANDBY' as const,
+      rosterNo: p.no,
+    })),
+    ...offPool,
+  ];
+
+  standbyPool.sort((a, b) => {
+    if (a.sourceStatus !== b.sourceStatus) {
+      return a.sourceStatus === 'STANDBY' ? -1 : 1;
+    }
+    return a.name.localeCompare(b.name);
+  });
+
+  const activeRows = [...shiftPairedRows, ...prioritasRows, ...noShiftRows];
+  return { activeRows, standbyPool };
+}
+
+function buildLegacyV1RowsAndStandby(
+  roster: ParsedRoster,
+  safeDayIndex: number,
+): { activeRows: ScheduleRow[]; standbyPool: StandbyCrewMember[] } {
   const activeRows: ScheduleRow[] = [];
   const standbyPool: StandbyCrewMember[] = [];
 
@@ -219,7 +764,6 @@ export function buildDailyPlanFromRoster(
       continue;
     }
 
-    // Active truck assignment for this day
     const seq = activeRows.length;
     let jam = '03:30';
     let shiftCategory = ShiftCategory.SHIFT_1;
@@ -263,7 +807,6 @@ export function buildDailyPlanFromRoster(
     });
   }
 
-  // Sort standbyPool so STANDBY personnel appear first, then OFF personnel
   standbyPool.sort((a, b) => {
     if (a.sourceStatus !== b.sourceStatus) {
       return a.sourceStatus === 'STANDBY' ? -1 : 1;
@@ -271,87 +814,162 @@ export function buildDailyPlanFromRoster(
     return a.name.localeCompare(b.name);
   });
 
-  // Apply realistic FT Samarinda operational overrides when requested on initial boot
+  return { activeRows, standbyPool };
+}
+
+/**
+ * Generates an H-1 DailySchedulePlan from a ParsedRoster for a given day index.
+ * Optionally seeds realistic operational overrides (Sakit/Izin + MT Pengganti,
+ * RAE Balikpapan, RAE Berau, Maintenance) so the dashboard is immediately
+ * representative of daily FT Samarinda operations.
+ */
+export function buildDailyPlanFromRoster(
+  roster: ParsedRoster,
+  dayIndex: number,
+  targetDate: string,
+  seedDemoOverrides = false,
+): DailySchedulePlan {
+  const safeDayIndex = Math.max(0, Math.min(dayIndex, Math.max(0, roster.dayNumbers.length - 1)));
+  const dayNumber = roster.dayNumbers[safeDayIndex] ?? safeDayIndex + 1;
+
+  const { activeRows, standbyPool } =
+    roster.format === 'matrix_v2'
+      ? buildMatrixV2RowsAndStandby(roster, safeDayIndex)
+      : buildLegacyV1RowsAndStandby(roster, safeDayIndex);
+
   if (seedDemoOverrides && activeRows.length >= 10) {
     const standbyAwak1 = standbyPool.filter((p) => p.role === 'awak1');
     const standbyAwak2 = standbyPool.filter((p) => p.role === 'awak2');
 
-    // 1. RAE Balikpapan units (2 trucks, matching reference B9217SFV + another)
-    const b9217Idx = activeRows.findIndex((r) => r.nopol === 'B9217SFV');
-    const raeBpnFirst = b9217Idx >= 0 ? b9217Idx : 2;
-    activeRows[raeBpnFirst].fleetAssignment = FleetAssignmentType.RAE_BALIKPAPAN;
-    activeRows[raeBpnFirst].jam = '03:30';
-    activeRows[raeBpnFirst].shiftCategory = ShiftCategory.SHIFT_1;
-    activeRows[raeBpnFirst].keterangan = 'MT TURBO LANJUT RAE BPN';
+    // Pick distinct NOPOLs for RAE Balikpapan (2 units) and RAE Berau (2 units)
+    const usedNopols = new Set<string>();
 
-    const raeBpnSecond = raeBpnFirst === 3 ? 4 : 3;
-    if (activeRows[raeBpnSecond]) {
-      activeRows[raeBpnSecond].fleetAssignment = FleetAssignmentType.RAE_BALIKPAPAN;
-      activeRows[raeBpnSecond].jam = '03:30';
-      activeRows[raeBpnSecond].shiftCategory = ShiftCategory.SHIFT_1;
-      activeRows[raeBpnSecond].keterangan = 'RAE BALIKPAPAN';
+    const assignNopolFleet = (
+      preferredNopol: string,
+      fallbackFilter: (r: ScheduleRow) => boolean,
+      assignment: FleetAssignmentType,
+      keterangan: string,
+    ) => {
+      let targetNopol = '';
+      if (
+        preferredNopol &&
+        !usedNopols.has(preferredNopol) &&
+        activeRows.some((r) => r.nopol === preferredNopol)
+      ) {
+        targetNopol = preferredNopol;
+      } else {
+        const candidate = activeRows.find(
+          (r) => !usedNopols.has(r.nopol) && fallbackFilter(r),
+        );
+        if (candidate) targetNopol = candidate.nopol;
+      }
+      if (!targetNopol) return;
+      usedNopols.add(targetNopol);
+
+      for (const row of activeRows) {
+        if (row.nopol === targetNopol) {
+          row.fleetAssignment = assignment;
+          if (assignment === FleetAssignmentType.MAINTENANCE) {
+            row.jam = '';
+            row.shiftCategory = ShiftCategory.MAINTENANCE;
+            row.keterangan = keterangan;
+          } else {
+            row.keterangan = keterangan;
+          }
+        }
+      }
+    };
+
+    // 1. Maintenance unit (KB8564SG as in reference image, collapsed to 1 row if split)
+    const kbMaintRows = activeRows.filter((r) => r.nopol === 'KB8564SG');
+    if (kbMaintRows.length > 1) {
+      // Remove extra shift rows of KB8564SG so Maintenance appears as 1 clean row at bottom
+      const firstId = kbMaintRows[0].id;
+      for (let i = activeRows.length - 1; i >= 0; i--) {
+        if (activeRows[i].nopol === 'KB8564SG' && activeRows[i].id !== firstId) {
+          activeRows.splice(i, 1);
+        }
+      }
     }
-
-    // 2. RAE Berau units (2 trucks)
-    const raeBerauFirst = activeRows.findIndex(
-      (r, idx) => idx !== raeBpnFirst && idx !== raeBpnSecond && r.nopol === 'B9656SFV',
+    assignNopolFleet(
+      'KB8564SG',
+      () => true,
+      FleetAssignmentType.MAINTENANCE,
+      'MT MAINTENANCE',
     );
-    const berauIdx1 = raeBerauFirst >= 0 ? raeBerauFirst : 5;
-    if (activeRows[berauIdx1]) {
-      activeRows[berauIdx1].fleetAssignment = FleetAssignmentType.RAE_BERAU;
-      activeRows[berauIdx1].jam = '03:30';
-      activeRows[berauIdx1].shiftCategory = ShiftCategory.SHIFT_1;
-      activeRows[berauIdx1].keterangan = 'RAE BERAU';
-    }
-    const berauIdx2 = berauIdx1 === 6 ? 7 : 6;
-    if (activeRows[berauIdx2]) {
-      activeRows[berauIdx2].fleetAssignment = FleetAssignmentType.RAE_BERAU;
-      activeRows[berauIdx2].jam = '07:30';
-      activeRows[berauIdx2].shiftCategory = ShiftCategory.SHIFT_2;
-      activeRows[berauIdx2].keterangan = 'RAE BERAU';
-    }
 
-    // 3. Maintenance unit (KB8564SG as in reference image, or last row)
-    const maintIdx = activeRows.findIndex((r) => r.nopol === 'KB8564SG');
-    const targetMaint = maintIdx >= 0 ? maintIdx : activeRows.length - 1;
-    if (activeRows[targetMaint]) {
-      activeRows[targetMaint].fleetAssignment = FleetAssignmentType.MAINTENANCE;
-      activeRows[targetMaint].jam = '';
-      activeRows[targetMaint].shiftCategory = ShiftCategory.MAINTENANCE;
-      activeRows[targetMaint].keterangan = 'MT MAINTENANCE';
-    }
-
-    // 4. Sample Awak I & Awak II Sakit & Izin with MT Pengganti on active operational units
-    const operationalRows = activeRows.filter(
-      (r) => r.fleetAssignment !== FleetAssignmentType.MAINTENANCE,
+    // 2. RAE Balikpapan (2 distinct NOPOLs)
+    assignNopolFleet(
+      'B9217SFV',
+      (r) => r.fleetAssignment === FleetAssignmentType.OPERASIONAL,
+      FleetAssignmentType.RAE_BALIKPAPAN,
+      'MT TURBO LANJUT RAE BPN',
+    );
+    assignNopolFleet(
+      'B9645SFV',
+      (r) => r.fleetAssignment === FleetAssignmentType.OPERASIONAL,
+      FleetAssignmentType.RAE_BALIKPAPAN,
+      'RAE BALIKPAPAN',
     );
 
-    if (operationalRows[0] && standbyAwak1[0]) {
-      operationalRows[0].awak1.status = AttendanceStatus.SAKIT;
-      operationalRows[0].awak1.replacementName = standbyAwak1[0].name;
-      operationalRows[0].awak1.replacementNipp = standbyAwak1[0].nipp;
-      operationalRows[0].awak1.note = 'Surat dokter (istirahat 2 hari)';
+    // 3. RAE Berau (2 distinct NOPOLs)
+    assignNopolFleet(
+      'B9656SFV',
+      (r) => r.fleetAssignment === FleetAssignmentType.OPERASIONAL,
+      FleetAssignmentType.RAE_BERAU,
+      'RAE BERAU',
+    );
+    assignNopolFleet(
+      'B9489SFV',
+      (r) => r.fleetAssignment === FleetAssignmentType.OPERASIONAL,
+      FleetAssignmentType.RAE_BERAU,
+      'RAE BERAU',
+    );
+
+    // 4. Sample Awak I & Awak II Sakit & Izin with MT Pengganti on active operational rows that have that slot populated
+    const operationalWithAwak1 = activeRows.filter(
+      (r) =>
+        r.fleetAssignment !== FleetAssignmentType.MAINTENANCE &&
+        r.awak1.originalName.trim().length > 0,
+    );
+    const operationalWithAwak2 = activeRows.filter(
+      (r) =>
+        r.fleetAssignment !== FleetAssignmentType.MAINTENANCE &&
+        r.awak2.originalName.trim().length > 0,
+    );
+
+    if (operationalWithAwak1[0] && standbyAwak1[0]) {
+      operationalWithAwak1[0].awak1.status = AttendanceStatus.SAKIT;
+      operationalWithAwak1[0].awak1.replacementName = standbyAwak1[0].name;
+      operationalWithAwak1[0].awak1.replacementNipp = standbyAwak1[0].nipp;
+      operationalWithAwak1[0].awak1.note = 'Surat dokter (istirahat 2 hari)';
     }
-    if (operationalRows[4] && standbyAwak1[1]) {
-      operationalRows[4].awak1.status = AttendanceStatus.IZIN;
-      operationalRows[4].awak1.replacementName = standbyAwak1[1].name;
-      operationalRows[4].awak1.replacementNipp = standbyAwak1[1].nipp;
-      operationalRows[4].awak1.note = 'Izin keperluan keluarga';
+    if (operationalWithAwak1[3] && standbyAwak1[1]) {
+      operationalWithAwak1[3].awak1.status = AttendanceStatus.IZIN;
+      operationalWithAwak1[3].awak1.replacementName = standbyAwak1[1].name;
+      operationalWithAwak1[3].awak1.replacementNipp = standbyAwak1[1].nipp;
+      operationalWithAwak1[3].awak1.note = 'Izin keperluan keluarga';
     }
 
-    if (operationalRows[1] && standbyAwak2[0]) {
-      operationalRows[1].awak2.status = AttendanceStatus.SAKIT;
-      operationalRows[1].awak2.replacementName = standbyAwak2[0].name;
-      operationalRows[1].awak2.replacementNipp = standbyAwak2[0].nipp;
-      operationalRows[1].awak2.note = 'Demam, diganti kru standby';
+    if (operationalWithAwak2[0] && standbyAwak2[0]) {
+      operationalWithAwak2[0].awak2.status = AttendanceStatus.SAKIT;
+      operationalWithAwak2[0].awak2.replacementName = standbyAwak2[0].name;
+      operationalWithAwak2[0].awak2.replacementNipp = standbyAwak2[0].nipp;
+      operationalWithAwak2[0].awak2.note = 'Demam, diganti kru cadangan';
     }
-    if (operationalRows[7] && standbyAwak2[1]) {
-      operationalRows[7].awak2.status = AttendanceStatus.IZIN;
-      operationalRows[7].awak2.replacementName = standbyAwak2[1].name;
-      operationalRows[7].awak2.replacementNipp = standbyAwak2[1].nipp;
-      operationalRows[7].awak2.note = 'Izin urusan administrasi';
+    if (operationalWithAwak2[3] && standbyAwak2[1]) {
+      operationalWithAwak2[3].awak2.status = AttendanceStatus.IZIN;
+      operationalWithAwak2[3].awak2.replacementName = standbyAwak2[1].name;
+      operationalWithAwak2[3].awak2.replacementNipp = standbyAwak2[1].nipp;
+      operationalWithAwak2[3].awak2.note = 'Izin urusan administrasi';
     }
   }
+
+  // Keep Maintenance rows at the bottom cleanly
+  const orderedRows = [
+    ...activeRows.filter((r) => r.fleetAssignment !== FleetAssignmentType.MAINTENANCE),
+    ...activeRows.filter((r) => r.fleetAssignment === FleetAssignmentType.MAINTENANCE),
+  ];
 
   return {
     id: `plan-${targetDate}`,
@@ -359,7 +977,7 @@ export function buildDailyPlanFromRoster(
     rosterDayNumber: dayNumber,
     rosterTitle: roster.title,
     documentTitle: `JADWAL PLAN KERJA AMT ${formatIndonesianDateUpper(targetDate)}`,
-    rows: reindexRows(activeRows),
+    rows: reindexRows(orderedRows),
     standbyPool,
     updatedAtIso: new Date().toISOString(),
   };
@@ -377,10 +995,10 @@ export function getEffectiveCrewName(
     (slot.status === AttendanceStatus.SAKIT || slot.status === AttendanceStatus.IZIN) &&
     slot.replacementName.trim().length > 0
   ) {
-    const cleanName = slot.replacementName.trim().toUpperCase();
+    const { name: cleanName, nipp: inlineNipp } = splitNameAndNipp(slot.replacementName);
     return {
       name: includeReplacementBadge ? `${cleanName} (PENGGANTI)` : cleanName,
-      nipp: slot.replacementNipp || lookupNipp(cleanName),
+      nipp: slot.replacementNipp || inlineNipp || lookupNipp(cleanName),
       isReplaced: true,
     };
   }
@@ -569,6 +1187,10 @@ export function computeDashboardMetrics(plan: DailySchedulePlan): DashboardMetri
     }
   }
 
+  // Ensure a plate listed in both RAE and Reguler (e.g. only 1 shift marked RAE) is counted in RAE
+  for (const plate of raeBpnSet) regulerSet.delete(plate);
+  for (const plate of raeBerauSet) regulerSet.delete(plate);
+
   const outputSummary: OutputSummaryStats = {
     amt1: amt1Output,
     amt2: amt2Output,
@@ -638,15 +1260,12 @@ export function getAvailableReplacements(
       alreadyAssignedCount: usageCounts.get(member.name.toUpperCase()) || 0,
     }))
     .sort((a, b) => {
-      // Unassigned first
       if ((a.alreadyAssignedCount === 0) !== (b.alreadyAssignedCount === 0)) {
         return a.alreadyAssignedCount === 0 ? -1 : 1;
       }
-      // STANDBY before OFF
       if (a.sourceStatus !== b.sourceStatus) {
         return a.sourceStatus === 'STANDBY' ? -1 : 1;
       }
-      // Same role preference
       if ((a.preferredRole === role) !== (b.preferredRole === role)) {
         return a.preferredRole === role ? -1 : 1;
       }
@@ -662,8 +1281,17 @@ export function applyAbsenceAndReplacement(
   replacementName: string,
   note = '',
 ): DailySchedulePlan {
-  const cleanReplacement = status === AttendanceStatus.HADIR ? '' : replacementName.trim().toUpperCase();
+  const parsedRep = splitNameAndNipp(replacementName);
+  const cleanReplacement = status === AttendanceStatus.HADIR ? '' : parsedRep.name;
   const cleanNote = status === AttendanceStatus.HADIR ? '' : note.trim();
+
+  // Resolve replacement NIPP from standbyPool first (supports newly imported spreadsheets), then inline/map
+  const poolMatch = cleanReplacement
+    ? plan.standbyPool.find((m) => m.name.toUpperCase() === cleanReplacement)
+    : undefined;
+  const resolvedNipp = cleanReplacement
+    ? poolMatch?.nipp || parsedRep.nipp || lookupNipp(cleanReplacement)
+    : '';
 
   const updatedRows = plan.rows.map((row) => {
     if (row.id !== rowId) return row;
@@ -672,7 +1300,7 @@ export function applyAbsenceAndReplacement(
       ...currentSlot,
       status,
       replacementName: cleanReplacement,
-      replacementNipp: cleanReplacement ? lookupNipp(cleanReplacement) : '',
+      replacementNipp: resolvedNipp,
       note: cleanNote,
     };
     return {

@@ -58,11 +58,11 @@
         },
         "rows": {
           "type": "array",
-          "description": "Bounded list of up to 80 schedule rows."
+          "description": "Bounded list of up to 100 schedule rows."
         },
         "standbyPool": {
           "type": "array",
-          "description": "Bounded list of up to 140 standby/off AMT crew members."
+          "description": "Bounded list of up to 200 standby/off AMT crew members."
         },
         "createdAt": {
           "type": "string",

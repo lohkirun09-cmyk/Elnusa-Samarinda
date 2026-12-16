@@ -69,8 +69,8 @@ export async function saveScheduleToCloud(
   const docPath = `users/${safeUid}/schedules/${scheduleId}`;
   const ref = doc(db, 'users', safeUid, 'schedules', scheduleId);
 
-  const boundedRows: ScheduleRow[] = plan.rows.slice(0, 80);
-  const boundedStandby: StandbyCrewMember[] = plan.standbyPool.slice(0, 140);
+  const boundedRows: ScheduleRow[] = plan.rows.slice(0, 100);
+  const boundedStandby: StandbyCrewMember[] = plan.standbyPool.slice(0, 200);
   const safeDayNumber = Math.max(1, Math.min(31, Number(plan.rosterDayNumber) || 2));
 
   try {
